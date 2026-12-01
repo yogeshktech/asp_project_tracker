@@ -303,7 +303,12 @@ public class BOQImportLineDto
 
 public class BoqFromMasterLineRequest
 {
-    public long ItemId { get; set; }
+    /// <summary>Item Master id. Leave empty for a one-off custom item that is not in Item Master.</summary>
+    public long? ItemId { get; set; }
+    /// <summary>Custom items only: name, unit and brand. Item Master lines take these from the master record.</summary>
+    public string? ItemName { get; set; }
+    public string? Unit { get; set; }
+    public string? Brand { get; set; }
     public long? CostCenterId { get; set; }
     public decimal Quantity { get; set; }
     public decimal UnitPrice { get; set; }

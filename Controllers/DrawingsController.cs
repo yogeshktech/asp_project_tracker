@@ -18,8 +18,13 @@ public sealed class DrawingsController : ControllerBase
         [".pdf"] = "application/pdf", [".doc"] = "application/msword",
         [".docx"] = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         [".xls"] = "application/vnd.ms-excel",
-        [".xlsx"] = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        [".xlsx"] = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        [".png"] = "image/png",
+        // AutoCAD drawings. Browsers cannot render these natively; the frontend converts them to SVG for preview.
+        [".dwg"] = "image/vnd.dwg", [".dxf"] = "image/vnd.dxf"
     };
+
+    private const string AllowedTypesMessage = "Choose non-empty files of type JPG, JPEG, PNG, WEBP, PDF, DOC, DOCX, XLS, XLSX, DWG, DXF.";
 
     private readonly AppDbContext _db;
     private readonly IUploadStorage _storage;
@@ -59,7 +64,7 @@ public sealed class DrawingsController : ControllerBase
         var files = GetFiles(form);
         if (files.Count == 0) return BadRequest(new { message = "Choose a drawing file to upload." });
         if (!await _db.Projects.AnyAsync(x => x.Id == form.ProjectId)) return NotFound(new { message = "Project not found." });
-        if (files.Any(f => f.Length == 0 || !TryGetContentType(f.FileName, out _))) return BadRequest(new { message = "Choose non-empty files of type JPG, JPEG, WEBP, PDF, DOC, DOCX, XLS, XLSX." });
+        if (files.Any(f => f.Length == 0 || !TryGetContentType(f.FileName, out _))) return BadRequest(new { message = AllowedTypesMessage });
 
         var storedKeys = new List<string>();
         foreach (var file in files)
@@ -120,7 +125,7 @@ public sealed class DrawingsController : ControllerBase
         var removeExistingFile = form.RemoveFile && files.Count == 0;
         if (files.Count > 0)
         {
-            if (files.Any(f => f.Length == 0 || !TryGetContentType(f.FileName, out _))) return BadRequest(new { message = "Choose non-empty files of type JPG, JPEG, WEBP, PDF, DOC, DOCX, XLS, XLSX." });
+            if (files.Any(f => f.Length == 0 || !TryGetContentType(f.FileName, out _))) return BadRequest(new { message = AllowedTypesMessage });
             foreach (var file in files)
             {
                 var key = $"drawing_{drawing.ProjectId}_{Guid.NewGuid():N}{Path.GetExtension(file.FileName).ToLowerInvariant()}";

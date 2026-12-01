@@ -95,6 +95,33 @@ public static class DatabaseBootstrap
         await db.Database.ExecuteSqlRawAsync("""ALTER TABLE boq_items ADD COLUMN IF NOT EXISTS cost_center_id BIGINT NULL REFERENCES cost_centers(id) ON DELETE SET NULL""");
     }
 
+    public static async Task EnsureTaskMaterialsSchemaAsync(AppDbContext db)
+    {
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            CREATE TABLE IF NOT EXISTS task_materials (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                boq_id BIGINT NULL REFERENCES boqs(id) ON DELETE SET NULL,
+                boq_item_id BIGINT NULL REFERENCES boq_items(id) ON DELETE SET NULL,
+                boq_line_no INT NULL,
+                item_name VARCHAR(250) NOT NULL,
+                item_code VARCHAR(50) NULL,
+                unit VARCHAR(100) NULL,
+                unit_price NUMERIC(18,2) NOT NULL DEFAULT 0,
+                planned_quantity NUMERIC(18,4) NOT NULL DEFAULT 0,
+                consumed_quantity NUMERIC(18,4) NOT NULL DEFAULT 0,
+                remarks VARCHAR(1000) NULL,
+                updated_by BIGINT NULL REFERENCES users(id) ON DELETE SET NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NULL
+            )
+            """);
+        await db.Database.ExecuteSqlRawAsync("""CREATE INDEX IF NOT EXISTS ix_task_materials_task ON task_materials(task_id)""");
+        await db.Database.ExecuteSqlRawAsync("""CREATE INDEX IF NOT EXISTS ix_task_materials_project_line ON task_materials(project_id, boq_id, boq_line_no)""");
+    }
+
     public static async Task EnsureTaskCompletionEvidenceSchemaAsync(AppDbContext db)
     {
         await db.Database.ExecuteSqlRawAsync("""ALTER TABLE tasks ADD COLUMN IF NOT EXISTS completion_evidence TEXT NULL""");

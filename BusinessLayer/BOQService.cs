@@ -267,7 +267,7 @@ public class BOQService : IBOQService
     public async Task<Boq> CreateFromMasterAsync(long projectId, List<BoqFromMasterLineRequest> requestedLines, long? userId, long? boqId = null, string? revisionNotes = null, long? sourceVersionId = null)
     {
         if (userId.HasValue) await _permissions.EnsureModuleAsync(userId.Value, projectId, "BOQ", "edit");
-        if (requestedLines.Count == 0) throw new InvalidOperationException("Select at least one Item Master item.");
+        if (requestedLines.Count == 0) throw new InvalidOperationException("Select at least one Item Master item or add a custom item.");
         var otherCenter = await _db.CostCenters.FirstOrDefaultAsync(c => c.ProjectId == projectId && c.Name == "Other");
         if (otherCenter == null)
         {
@@ -275,15 +275,28 @@ public class BOQService : IBOQService
             _db.CostCenters.Add(otherCenter);
             await _db.SaveChangesAsync();
         }
-        var items = new List<(BoqFromMasterLineRequest Request, Item Item)>();
+        // Item is null for a custom line that the user typed in instead of picking from Item Master.
+        var items = new List<(BoqFromMasterLineRequest Request, Item? Item)>();
         foreach (var line in requestedLines)
         {
-            if (line.Quantity <= 0) throw new InvalidOperationException($"Quantity must be greater than zero for item {line.ItemId}.");
-            if (line.AdditionalConsumption < 0) throw new InvalidOperationException($"Additional consumption cannot be negative for item {line.ItemId}.");
-            if (line.AdditionalConsumptionUnitPrice < 0) throw new InvalidOperationException($"Additional consumption price cannot be negative for item {line.ItemId}.");
-            var item = await _items.GetAsync(line.ItemId) ?? throw new InvalidOperationException($"Item {line.ItemId} was not found in Item Master.");
+            var label = line.ItemId.HasValue ? $"item {line.ItemId}" : $"custom item '{line.ItemName?.Trim()}'";
+            if (line.Quantity <= 0) throw new InvalidOperationException($"Quantity must be greater than zero for {label}.");
+            if (line.AdditionalConsumption < 0) throw new InvalidOperationException($"Additional consumption cannot be negative for {label}.");
+            if (line.AdditionalConsumptionUnitPrice < 0) throw new InvalidOperationException($"Additional consumption price cannot be negative for {label}.");
+            Item? item = null;
+            if (line.ItemId.HasValue)
+                item = await _items.GetAsync(line.ItemId.Value) ?? throw new InvalidOperationException($"Item {line.ItemId} was not found in Item Master.");
+            else
+            {
+                if (string.IsNullOrWhiteSpace(line.ItemName)) throw new InvalidOperationException("Item name is required for a custom item.");
+                if (line.ItemName.Trim().Length > 250) throw new InvalidOperationException("Custom item name must be 250 characters or fewer.");
+                if (string.IsNullOrWhiteSpace(line.Unit)) throw new InvalidOperationException($"Unit is required for {label}.");
+                if (line.Unit.Trim().Length > 100) throw new InvalidOperationException($"Unit must be 100 characters or fewer for {label}.");
+                if (line.Brand?.Trim().Length > 250) throw new InvalidOperationException($"Brand must be 250 characters or fewer for {label}.");
+                if (line.UnitPrice < 0) throw new InvalidOperationException($"Purchase price cannot be negative for {label}.");
+            }
             if (line.CostCenterId.HasValue && !await _db.CostCenters.AnyAsync(c => c.Id == line.CostCenterId.Value && c.ProjectId == projectId))
-                throw new InvalidOperationException($"Cost Centre does not belong to this project for item {line.ItemId}.");
+                throw new InvalidOperationException($"Cost Centre does not belong to this project for {label}.");
             items.Add((line, item));
         }
         await using var transaction = await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
@@ -321,7 +334,8 @@ public class BOQService : IBOQService
             var projectVersionNo = await NextProjectBoqVersionAsync(projectId);
             boq = await _repository.AddAsync(new Boq
             {
-                ProjectId = projectId, ProjectVersionNo = projectVersionNo, Title = "BOQ from Item Master",
+                ProjectId = projectId, ProjectVersionNo = projectVersionNo,
+                Title = items.All(selection => selection.Item == null) ? "Project BOQ" : "BOQ from Item Master",
                 Status = "Draft", CreatedBy = userId, CreatedAt = DateTime.UtcNow
             });
             version = await _repository.AddVersionAsync(new BoqVersion
@@ -335,26 +349,30 @@ public class BOQService : IBOQService
         {
             var item = selection.Item;
             var request = selection.Request;
+            var customName = request.ItemName?.Trim();
+            var unitPrice = item?.UnitPrice ?? request.UnitPrice;
             lines.Add(new BoqItem
             {
                 BoqVersionId = version.Id,
-                ItemId = item.Id,
+                ItemId = item?.Id,
                 CostCenterId = selection.Request.CostCenterId ?? otherCenter.Id,
-                ItemCode = item.ItemCode,
-                ItemName = item.Name,
+                ItemCode = item?.ItemCode,
+                ItemName = item?.Name ?? customName,
                 LineNo = lineNo,
                 DisplayLineNo = (lineNo++).ToString(),
-                Description = item.Description ?? item.Name,
+                Description = item != null
+                    ? item.Description ?? item.Name
+                    : string.IsNullOrWhiteSpace(request.Description) ? customName : request.Description.Trim(),
                 Quantity = request.Quantity,
-                UnitPrice = item.UnitPrice,
-                Amount = request.Quantity * item.UnitPrice,
+                UnitPrice = unitPrice,
+                Amount = request.Quantity * unitPrice,
                 AdditionalConsumption = request.AdditionalConsumption,
                 AdditionalConsumptionUnitPrice = request.AdditionalConsumptionUnitPrice,
                 AdditionalConsumptionAmount = request.AdditionalConsumption * request.AdditionalConsumptionUnitPrice,
-                AllTotal = (request.Quantity * item.UnitPrice) + (request.AdditionalConsumption * request.AdditionalConsumptionUnitPrice),
-                Unit = item.Unit?.Name,
-                Brand = item.Brand?.Name,
-                ImageUrl = item.ImageUrl,
+                AllTotal = (request.Quantity * unitPrice) + (request.AdditionalConsumption * request.AdditionalConsumptionUnitPrice),
+                Unit = item?.Unit?.Name ?? request.Unit?.Trim(),
+                Brand = item?.Brand?.Name ?? (string.IsNullOrWhiteSpace(request.Brand) ? null : request.Brand.Trim()),
+                ImageUrl = item?.ImageUrl,
                 Remarks = request.Remarks,
                 AttachmentPath = request.AttachmentPath,
                 AttachmentName = request.AttachmentName
@@ -363,7 +381,7 @@ public class BOQService : IBOQService
 
         await _repository.AddItemsAsync(lines);
         await transaction.CommitAsync();
-        if (boqId.HasValue) await _audit.LogAsync(userId, "ImportMasterRevision", "BOQ", boq.Id, $"Version {version.VersionNo}; {requestedLines.Count} Item Master lines added");
+        if (boqId.HasValue) await _audit.LogAsync(userId, "ImportMasterRevision", "BOQ", boq.Id, $"Version {version.VersionNo}; {requestedLines.Count(l => l.ItemId.HasValue)} Item Master and {requestedLines.Count(l => !l.ItemId.HasValue)} custom lines added");
         return await _repository.GetAsync(boq.Id) ?? boq;
     }
 
@@ -391,6 +409,7 @@ public class BOQService : IBOQService
         {
             BoqVersionId = revision.Id,
             ItemId = item.ItemId,
+            CostCenterId = item.CostCenterId,
             ItemCode = item.ItemCode,
             ItemName = item.ItemName,
             LineNo = item.LineNo,
@@ -501,7 +520,7 @@ public class BOQService : IBOQService
             throw new InvalidOperationException("Purchase price cannot be changed in a BOQ revision.");
         if (request.Quantity != item.Quantity)
             throw new InvalidOperationException("Quantity cannot be changed in a BOQ revision.");
-        if (!string.Equals(request.Description?.Trim(), item.Description?.Trim(), StringComparison.Ordinal))
+        if (!string.Equals((request.Description ?? string.Empty).Trim(), (item.Description ?? string.Empty).Trim(), StringComparison.Ordinal))
             throw new InvalidOperationException("Description cannot be changed in a BOQ revision.");
         var unitPrice = item.UnitPrice;
         var description = item.Description;

@@ -88,6 +88,31 @@ public class TaskUpdate
     public ProjectTask Task { get; set; } = null!;
 }
 
+/// <summary>
+/// A BOQ material planned for (and consumed by) a task. Name, unit and price are copied from the BOQ line
+/// so the record survives BOQ revisions; BoqId + BoqLineNo identify the same line across versions.
+/// </summary>
+[Table("task_materials")]
+public class TaskMaterial
+{
+    public long Id { get; set; }
+    public long TaskId { get; set; }
+    public long ProjectId { get; set; }
+    public long? BoqId { get; set; }
+    public long? BoqItemId { get; set; }
+    public int? BoqLineNo { get; set; }
+    public string ItemName { get; set; } = string.Empty;
+    public string? ItemCode { get; set; }
+    public string? Unit { get; set; }
+    public decimal UnitPrice { get; set; }
+    public decimal PlannedQuantity { get; set; }
+    public decimal ConsumedQuantity { get; set; }
+    public string? Remarks { get; set; }
+    public long? UpdatedBy { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime? UpdatedAt { get; set; }
+}
+
 [Table("task_attachments")]
 public class TaskAttachment
 {

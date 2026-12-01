@@ -179,6 +179,32 @@
       || Number(a.lineNo ?? a.LineNo ?? a.id ?? a.Id ?? 0) - Number(b.lineNo ?? b.LineNo ?? b.id ?? b.Id ?? 0));
   }
 
+  // Lines whose line number did not exist in the previous version were added in this version.
+  function boqNewLineNos(version, versions = []) {
+    const versionNo = Number(version?.versionNo ?? version?.VersionNo ?? 0);
+    const previous = [...versions]
+      .filter(v => Number(v.versionNo ?? v.VersionNo ?? 0) < versionNo)
+      .sort((a, b) => Number(b.versionNo ?? b.VersionNo ?? 0) - Number(a.versionNo ?? a.VersionNo ?? 0))[0];
+    if (!previous) return new Set();
+    const previousLines = new Set((previous.items || previous.Items || []).map(item => Number(item.lineNo ?? item.LineNo)));
+    return new Set((version.items || version.Items || [])
+      .map(item => Number(item.lineNo ?? item.LineNo))
+      .filter(lineNo => Number.isFinite(lineNo) && !previousLines.has(lineNo)));
+  }
+
+  function boqItemTags(item, newLineNos) {
+    const isNew = newLineNos?.has(Number(item.lineNo ?? item.LineNo));
+    const isCustom = !(item.itemId ?? item.ItemId);
+    return `${isNew ? '<span class="boq-tag new">NEW</span>' : ''}${isCustom ? '<span class="boq-tag custom" title="Custom item, not in Item Master">CUSTOM</span>' : ''}`;
+  }
+
+  const BOQ_LEGEND_HTML = '<div class="boq-legend"><span class="legend-new">New item in this version</span><span class="legend-additional">Additional consumption</span><span class="legend-custom">Custom item (not in Item Master)</span></div>';
+
+  // Closes every stacked modal, e.g. a stale BOQ revision draft left underneath an "Add items" dialog.
+  function closeAllModals() {
+    for (let guard = 0; guard < 20 && document.getElementById('modal'); guard++) closeModal();
+  }
+
   function renderProjectContextTabs(page, projectId) {
     const el = document.getElementById('apiPageRoot');
     if (!el || !PROJECT_CONTEXT_PAGES.has(page)) return;
@@ -2988,7 +3014,7 @@ WTPages.switchProjView = function(view) {
       const extension = file.fileName.split('.').pop().toLowerCase();
       if (['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(extension)) {
         const objectUrl = URL.createObjectURL(file.blob);
-        openModal(`Preview · ${esc(file.fileName)}`, `<div style="display:flex;justify-content:center;align-items:center;min-height:65vh;background:#181818;border-radius:10px;padding:12px"><img src="${objectUrl}" alt="${esc(file.fileName)}" style="max-width:100%;max-height:78vh;object-fit:contain"></div><div style="display:flex;justify-content:flex-end;margin-top:12px"><button class="btn" onclick="WTPages.openAttachmentFile('drawing', ${Number(id)}, ${Number(attachmentId)}, true)"><i class="fa-solid fa-download"></i> Download</button></div>`, '', 'attachment-preview-modal');
+        openModal(`Preview · ${esc(file.fileName)}`, `<div style="display:flex;justify-content:center;align-items:center;min-height:65vh;background:#181818;border-radius:10px;padding:12px"><img src="${objectUrl}" alt="${esc(file.fileName)}" style="max-width:100%;max-height:78vh;object-fit:contain"></div><div style="display:flex;justify-content:flex-end;margin-top:12px"><button class="btn" onclick="WTPages.openAttachmentFile('${esc(kind)}', ${Number(id)}, ${Number(attachmentId)}, true)"><i class="fa-solid fa-download"></i> Download</button></div>`, '', 'attachment-preview-modal');
         setTimeout(() => URL.revokeObjectURL(objectUrl), 10 * 60 * 1000);
       } else if (extension === 'pdf') {
         const objectUrl = URL.createObjectURL(file.blob);
@@ -3025,11 +3051,93 @@ WTPages.switchProjView = function(view) {
         const html = docToText.html(await file.blob.arrayBuffer());
         if (html == null) throw new Error('This legacy Word file cannot be previewed. Try downloading it.');
         openModal(`Preview · ${esc(file.fileName)}`, `<article class="attachment-document-preview">${sanitizeAttachmentPreviewHtml(html)}</article>`, '', 'attachment-preview-modal');
+      } else if (extension === 'dwg' || extension === 'dxf') {
+        await renderCadPreview(file, extension, kind, id, attachmentId);
       } else {
         openModal(`Preview · ${esc(file.fileName)}`, '<p>This file format cannot be previewed in the browser. Use Download to open it in the appropriate application.</p>', '', 'attachment-preview-modal');
       }
     }
     catch (e) { showToast(e.message || 'Could not open attachment.', 'danger'); }
+  }
+
+  // AutoCAD (DWG/DXF) preview. LibreDWG compiled to WebAssembly parses the file in the browser and
+  // converts it to SVG; the drawing is never sent to a third-party service. The viewer (~8 MB) loads on first use.
+  const LIBREDWG_BASE_URL = 'https://cdn.jsdelivr.net/npm/@mlightcad/libredwg-web@0.8.9';
+  let libreDwgLoader = null;
+  function loadLibreDwg() {
+    if (!libreDwgLoader) {
+      libreDwgLoader = import(`${LIBREDWG_BASE_URL}/dist/libredwg-web.js`)
+        .then(async module => ({ module, libredwg: await module.LibreDwg.create(`${LIBREDWG_BASE_URL}/wasm`) }))
+        .catch(error => {
+          libreDwgLoader = null;
+          console.error('AutoCAD viewer failed to load', error);
+          throw new Error('The AutoCAD viewer could not load. Check your internet connection, or download the file to open it in AutoCAD / DWG TrueView.');
+        });
+    }
+    return libreDwgLoader;
+  }
+
+  async function renderCadPreview(file, extension, kind, id, attachmentId) {
+    const title = `Preview · ${esc(file.fileName)}`;
+    const downloadButton = `<button class="btn" onclick="WTPages.openAttachmentFile('${esc(kind)}', ${Number(id)}, ${Number(attachmentId)}, true)"><i class="fa-solid fa-download"></i> Download</button>`;
+    openModal(title, `<div class="cad-preview-status"><i class="fa-solid fa-spinner fa-spin"></i> Opening ${esc(extension.toUpperCase())} drawing… The first preview downloads the AutoCAD viewer and can take a few seconds.</div>`, '', 'attachment-preview-modal');
+    let svg;
+    try {
+      const { module, libredwg } = await loadLibreDwg();
+      const fileType = extension === 'dxf' ? module.Dwg_File_Type.DXF : module.Dwg_File_Type.DWG;
+      const data = libredwg.dwg_read_data(await file.blob.arrayBuffer(), fileType);
+      if (data == null) throw new Error('This drawing could not be read. It may use an unsupported AutoCAD version.');
+      try { svg = libredwg.dwg_to_svg(libredwg.convert(data)); }
+      finally { libredwg.dwg_free(data); }
+      if (!svg || !svg.includes('<svg')) throw new Error('This drawing has no visible model-space entities to preview.');
+    } catch (error) {
+      openModal(title, `<p>${esc(error.message || 'This drawing could not be previewed.')}</p><p class="card-subtitle">Download the file to open it in AutoCAD or the free Autodesk DWG TrueView.</p><div style="display:flex;justify-content:flex-end;margin-top:12px">${downloadButton}</div>`, '', 'attachment-preview-modal');
+      return;
+    }
+    // Render through <img> so text taken from the drawing can never run as script in the page.
+    const objectUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+    openModal(title, `
+      <div class="cad-preview-toolbar">
+        <button class="btn sm" type="button" data-cad-zoom="in" title="Zoom in" aria-label="Zoom in"><i class="fa-solid fa-magnifying-glass-plus"></i></button>
+        <button class="btn sm" type="button" data-cad-zoom="out" title="Zoom out" aria-label="Zoom out"><i class="fa-solid fa-magnifying-glass-minus"></i></button>
+        <button class="btn sm" type="button" data-cad-zoom="fit" title="Fit to screen" aria-label="Fit to screen"><i class="fa-solid fa-expand"></i> Fit</button>
+        <small class="card-subtitle">Scroll to zoom, drag to pan. Shows model space; layouts, xrefs and some fonts may differ from AutoCAD.</small>
+        <span style="flex:1"></span>${downloadButton}
+      </div>
+      <div class="cad-preview-stage" id="cadPreviewStage"><img id="cadPreviewImage" src="${objectUrl}" alt="${esc(file.fileName)}" draggable="false"></div>`, '', 'attachment-preview-modal');
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 10 * 60 * 1000);
+    initCadPanZoom($('#cadPreviewStage'), $('#cadPreviewImage'));
+  }
+
+  function initCadPanZoom(stage, image) {
+    if (!stage || !image) return;
+    let scale = 1, x = 0, y = 0, drag = null;
+    const apply = () => { image.style.transform = `translate(${x}px, ${y}px) scale(${scale})`; };
+    const fit = () => {
+      const width = image.naturalWidth || 1, height = image.naturalHeight || 1;
+      scale = Math.min(stage.clientWidth / width, stage.clientHeight / height) * 0.95;
+      x = (stage.clientWidth - width * scale) / 2; y = (stage.clientHeight - height * scale) / 2; apply();
+    };
+    const zoomAt = (factor, cx = stage.clientWidth / 2, cy = stage.clientHeight / 2) => {
+      const next = Math.min(Math.max(scale * factor, 0.001), 1000);
+      x = cx - (cx - x) * (next / scale); y = cy - (cy - y) * (next / scale); scale = next; apply();
+    };
+    image.addEventListener('load', fit);
+    image.addEventListener('error', () => { stage.innerHTML = '<p style="padding:16px;color:#1f2937">The converted drawing could not be displayed. Download the file to open it in AutoCAD.</p>'; });
+    if (image.complete && image.naturalWidth) fit();
+    stage.addEventListener('wheel', event => {
+      event.preventDefault();
+      const rect = stage.getBoundingClientRect();
+      zoomAt(event.deltaY < 0 ? 1.2 : 1 / 1.2, event.clientX - rect.left, event.clientY - rect.top);
+    }, { passive: false });
+    stage.addEventListener('pointerdown', event => { drag = { px: event.clientX, py: event.clientY, x, y }; stage.setPointerCapture(event.pointerId); });
+    stage.addEventListener('pointermove', event => { if (!drag) return; x = drag.x + event.clientX - drag.px; y = drag.y + event.clientY - drag.py; apply(); });
+    stage.addEventListener('pointerup', () => { drag = null; });
+    stage.addEventListener('pointercancel', () => { drag = null; });
+    document.querySelectorAll('[data-cad-zoom]').forEach(button => button.addEventListener('click', () => {
+      const action = button.dataset.cadZoom;
+      if (action === 'fit') fit(); else zoomAt(action === 'in' ? 1.25 : 0.8);
+    }));
   }
 
   function parseAttachmentCsv(text) {
@@ -3404,8 +3512,8 @@ WTPages.switchProjView = function(view) {
         <div class="form-grid">
           <div class="field full"><label>Name *</label><input id="drawingName" maxlength="200" value="${esc(existing?.name || existing?.Name || '')}" required></div>
           <div class="field full"><label>Description</label><textarea id="drawingDescription" maxlength="2000" rows="3">${esc(existing?.description || existing?.Description || '')}</textarea></div>
-          <div class="field full"><label>Files ${existing ? '(optional)' : '*'}</label><input id="drawingFile" type="file" multiple accept=".jpg,.jpeg,.webp,.pdf,.doc,.docx,.xls,.xlsx" onchange="WTPages.previewDrawingFiles(this)">
-            <small>${existing ? 'Select replacement files to update this entry. Allowed: JPG, JPEG, WEBP, PDF, DOC, DOCX, XLS, XLSX.' : 'Select one or more files; they will be saved in a single entry. Allowed: JPG, JPEG, WEBP, PDF, DOC, DOCX, XLS, XLSX.'} Maximum 25 MB per request.</small>
+          <div class="field full"><label>Files ${existing ? '(optional)' : '*'}</label><input id="drawingFile" type="file" multiple accept=".jpg,.jpeg,.png,.webp,.pdf,.doc,.docx,.xls,.xlsx,.dwg,.dxf" onchange="WTPages.previewDrawingFiles(this)">
+            <small>${existing ? 'Select replacement files to update this entry. Allowed: JPG, JPEG, PNG, WEBP, PDF, DOC, DOCX, XLS, XLSX, DWG, DXF.' : 'Select one or more files; they will be saved in a single entry. Allowed: JPG, JPEG, PNG, WEBP, PDF, DOC, DOCX, XLS, XLSX, DWG (AutoCAD), DXF.'} Maximum 25 MB per request.</small>
             <div id="drawingFilePreview" style="display:grid;gap:8px;margin-top:10px"></div>
             ${existing && (existing.fileName || existing.FileName) ? `<div id="drawingCurrentFile" style="display:flex;align-items:center;justify-content:space-between;padding:8px;border:1px solid var(--border-color);border-radius:6px;margin-top:10px"><span>Current file: ${esc(existing.fileName || existing.FileName)}</span><button class="btn sm danger" type="button" title="Remove uploaded file" aria-label="Remove uploaded file" onclick="WTPages.removeDrawingCurrentFile()"><i class="fa-solid fa-xmark"></i></button></div><div id="drawingCurrentPreview" style="margin-top:8px"></div><input id="drawingRemoveFile" type="hidden" value="false">` : ''}
           </div>
@@ -3528,7 +3636,7 @@ WTPages.switchProjView = function(view) {
         const fileId = Number(file.id || file.Id || 0);
         const fileName = file.fileName || file.FileName || 'Attachment';
         const ext = fileName.split('.').pop().toUpperCase();
-        const icon = /^(JPG|JPEG|PNG|WEBP|GIF)$/.test(ext) ? 'fa-image' : ext === 'PDF' ? 'fa-file-pdf' : /^(XLS|XLSX)$/.test(ext) ? 'fa-file-excel' : /^(DOC|DOCX)$/.test(ext) ? 'fa-file-word' : 'fa-file';
+        const icon = /^(JPG|JPEG|PNG|WEBP|GIF)$/.test(ext) ? 'fa-image' : ext === 'PDF' ? 'fa-file-pdf' : /^(XLS|XLSX)$/.test(ext) ? 'fa-file-excel' : /^(DOC|DOCX)$/.test(ext) ? 'fa-file-word' : /^(DWG|DXF)$/.test(ext) ? 'fa-compass-drafting' : 'fa-file';
         return `<article style="border:1px solid var(--border-color);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:12px;min-width:0"><div style="display:flex;align-items:center;gap:10px;min-width:0"><i class="fa-solid ${icon}" style="font-size:25px;color:var(--primary)"></i><div style="min-width:0"><strong style="display:block;overflow-wrap:anywhere">${esc(fileName)}</strong><small>${esc(ext || 'FILE')}</small></div></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm primary" onclick="WTPages.openAttachmentFile('drawing',${Number(id)},${fileId},false)"><i class="fa-solid fa-eye"></i> View full</button><button class="btn sm" onclick="WTPages.openAttachmentFile('drawing',${Number(id)},${fileId},true)"><i class="fa-solid fa-download"></i> Download</button></div></article>`;
       }).join('');
       openModal(`Files · ${esc(drawing.name || drawing.Name || 'Drawing')}`, `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;max-height:65vh;overflow:auto">${cards || '<p>No files attached.</p>'}</div>`);
@@ -3791,6 +3899,7 @@ WTPages.switchProjView = function(view) {
     const isAdmin = typeof wtIsAdmin === 'function' && wtIsAdmin();
     el.innerHTML = pageHead('Bill of Quantities', '/api/boq',
       ` ${canCreateBoq ? `<button class="btn" id="boqFromMasterButton" disabled onclick="WTPages.boqFromMaster()">From Master Items</button>` : ''}
+        ${canCreateBoq ? `<button class="btn" id="boqCustomItemButton" disabled onclick="WTPages.boqCustomItems()">Custom Items</button>` : ''}
         ${canImportBoq ? `<button class="btn primary" id="boqImportButton" disabled onclick="WTPages.boqImport()">Import vendor file (CSV)</button>` : ''}`)
       + tableWrap(['SR NO', 'Title', 'Status', 'BOQ Version (First / Baseline)', 'Created', 'Actions'], 'boqBody')
       + '<h3 style="margin:22px 0 10px">BOQ Version History</h3>'
@@ -3808,7 +3917,7 @@ WTPages.switchProjView = function(view) {
         .sort((a, b) => Number(a.boq.id || a.boq.Id) - Number(b.boq.id || b.boq.Id)
           || Number(a.version.versionNo || a.version.VersionNo) - Number(b.version.versionNo || b.version.VersionNo));
       const canCreateFirstBoq = list.length === 0;
-      ['boqFromMasterButton', 'boqImportButton'].forEach(id => { const button = document.getElementById(id); if (button) button.disabled = !canCreateFirstBoq; });
+      ['boqFromMasterButton', 'boqCustomItemButton', 'boqImportButton'].forEach(id => { const button = document.getElementById(id); if (button) button.disabled = !canCreateFirstBoq; });
       $('#boqBody').innerHTML = list.length ? list.map(b => {
         const boqVersions = b.versions || b.Versions || [];
         const hasBaseline = boqVersions.some(v => v.isCurrentBaseline || v.IsCurrentBaseline);
@@ -3912,7 +4021,7 @@ WTPages.switchProjView = function(view) {
     const pid = Number(targetBoq?.projectId || targetBoq?.ProjectId) || await selectedProjectId();
     const items = (await WisetrackAPI.getItems()).filter(i => i.isActive !== false);
     const costCenters = await WisetrackAPI.getCostCenters(pid);
-    if (!items.length) { showToast('Create reusable items in Item Master first', 'danger'); return; }
+    if (!items.length) { showToast('Item Master is empty. Use "Custom Items" to add items that are not in Item Master.', 'danger'); return; }
     openModal(targetBoqId ? 'Add Item Master items to new BOQ revision' : 'Reuse Item Master items', `
       <form onsubmit="WTPages.saveBoqFromMaster(event)">
         <input type="hidden" id="boqMasterProject" value="${pid}">
@@ -4015,12 +4124,134 @@ WTPages.switchProjView = function(view) {
       const versions = updatedBoq?.versions || updatedBoq?.Versions || [];
       const newVersion = [...versions].sort((a, b) => Number(b.versionNo || b.VersionNo || 0) - Number(a.versionNo || a.VersionNo || 0))[0];
       const newVersionLabel = newVersion ? boqVersionLabel(newVersion, versions) : '';
-      closeModal();
+      closeAllModals();
       showToast(targetBoqId
-        ? `${lines.length} item(s) added to new version ${newVersionLabel || ''}. Check that version in BOQ Version History.`
+        ? `${lines.length} item(s) added to new version ${newVersionLabel || ''}. New items are highlighted in green.`
         : `${lines.length} item(s) added to project BOQ.`);
       await pageBoq();
+      if (targetBoqId && newVersion) await viewBoqVersion(targetBoqId, Number(newVersion.id || newVersion.Id));
     } catch (e) { showToast(e.message, 'danger'); }
+  }
+
+  // ---------- Custom BOQ items (not in Item Master) ----------
+  let boqCustomRowSeq = 0;
+  async function boqCustomItems(targetBoqId = null, sourceVersionId = null) {
+    try {
+      const targetBoq = targetBoqId ? await WisetrackAPI.getBoq(targetBoqId) : null;
+      const pid = Number(targetBoq?.projectId || targetBoq?.ProjectId) || await selectedProjectId();
+      const [costCenters, units] = await Promise.all([
+        WisetrackAPI.getCostCenters(pid).catch(() => []),
+        WisetrackAPI.getUnits().catch(() => [])
+      ]);
+      window.__boqCustomOptions = {
+        costCenters: costCenters || [],
+        units: [...new Set((units || []).map(u => u.name || u.Name || u.code || u.Code).filter(Boolean))]
+      };
+      openModal(targetBoqId ? 'Add custom items to new BOQ revision' : 'Add custom BOQ items', `
+        <form onsubmit="WTPages.saveBoqCustomItems(event)">
+          <input type="hidden" id="boqCustomProject" value="${pid}">
+          <input type="hidden" id="boqCustomTarget" value="${targetBoqId || ''}">
+          <input type="hidden" id="boqCustomSourceVersion" value="${sourceVersionId || ''}">
+          <datalist id="boqCustomUnits">${window.__boqCustomOptions.units.map(unit => `<option value="${esc(unit)}">`).join('')}</datalist>
+          <p class="card-subtitle">Use this for one-off items that are not in Item Master. They are saved only in this BOQ and are marked <span class="boq-tag custom">CUSTOM</span>.</p>
+          <div id="boqCustomRows" style="max-height:56vh;overflow:auto"></div>
+          <button type="button" class="btn sm" onclick="WTPages.addBoqCustomRow()"><i class="fa-solid fa-plus"></i> Add another item</button>
+          ${targetBoqId ? `<div class="field full" style="margin-top:12px"><label>Revision notes *</label><textarea id="boqCustomNotes" rows="2" maxlength="2000" required placeholder="Why are these items being added?"></textarea></div>` : ''}
+          <div class="modalfoot" style="padding:0;margin-top:12px"><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" type="submit">Save items</button></div>
+        </form>`, '', 'boq-master-modal');
+      addBoqCustomRow();
+    } catch (e) { showToast(e.message || 'Could not open custom item form.', 'danger'); }
+  }
+
+  function addBoqCustomRow() {
+    const container = $('#boqCustomRows');
+    if (!container) return;
+    const { costCenters = [] } = window.__boqCustomOptions || {};
+    const key = ++boqCustomRowSeq;
+    container.insertAdjacentHTML('beforeend', `
+      <div class="boq-custom-row" data-custom-row="${key}">
+        <div class="form-grid">
+          <div class="field" style="grid-column:span 2"><label>Item name *</label><input class="boq-custom-name" maxlength="250" required></div>
+          <div class="field"><label>Unit *</label><input class="boq-custom-unit" list="boqCustomUnits" maxlength="100" required placeholder="pcs, m, kg"></div>
+          <div class="field"><label>Quantity *</label><input class="boq-custom-qty" type="number" min="0.0001" step="0.0001" value="1" required oninput="WTPages.calcBoqCustomRow(this)"></div>
+          <div class="field"><label>Purchase price *</label><input class="boq-custom-price" type="number" min="0" step="0.01" value="0" required oninput="WTPages.calcBoqCustomRow(this)"></div>
+          <div class="field"><label>Total</label><output class="boq-custom-total">MVR 0</output></div>
+          <div class="field"><label>CC (Cost Centre)</label><select class="boq-custom-cost-center">${costCenters.map(c => `<option value="${c.id || c.Id}" ${String(c.name || c.Name).toLowerCase() === 'other' ? 'selected' : ''}>${esc(c.name || c.Name)}</option>`).join('')}</select></div>
+          <div class="field"><label>Brand</label><input class="boq-custom-brand" maxlength="250"></div>
+          <div class="field" style="grid-column:span 2"><label>Description</label><input class="boq-custom-description" placeholder="Defaults to the item name"></div>
+          <div class="field"><label>Additional Consumption</label><input class="boq-custom-additional-qty" type="number" min="0" step="0.0001" value="0" oninput="WTPages.calcBoqCustomRow(this)"></div>
+          <div class="field"><label>Price for Additional Consumption</label><input class="boq-custom-additional-price" type="number" min="0" step="0.01" value="0" oninput="WTPages.calcBoqCustomRow(this)"></div>
+          <div class="field"><label>All Total</label><output class="boq-custom-all-total">MVR 0</output></div>
+          <div class="field"><label>Remark</label><input class="boq-custom-remark"></div>
+          <div class="field"><label>Attachment (any file)</label><input class="boq-custom-attachment" type="file" onchange="this.dataset.uploadedPath='';this.dataset.uploadedName=''"></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;margin-top:6px"><button type="button" class="btn sm danger" onclick="WTPages.removeBoqCustomRow(${key})"><i class="fa-solid fa-xmark"></i> Remove</button></div>
+      </div>`);
+  }
+
+  function removeBoqCustomRow(key) {
+    const rows = document.querySelectorAll('[data-custom-row]');
+    if (rows.length <= 1) { showToast('At least one item is required.', 'info'); return; }
+    document.querySelector(`[data-custom-row="${Number(key)}"]`)?.remove();
+  }
+
+  function calcBoqCustomRow(input) {
+    const row = input.closest('[data-custom-row]');
+    if (!row) return;
+    const value = selector => Number(row.querySelector(selector)?.value || 0);
+    const amount = value('.boq-custom-qty') * value('.boq-custom-price');
+    const additional = value('.boq-custom-additional-qty') * value('.boq-custom-additional-price');
+    const format = number => `MVR ${number.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+    row.querySelector('.boq-custom-total').textContent = format(amount);
+    row.querySelector('.boq-custom-all-total').textContent = format(amount + additional);
+  }
+
+  async function saveBoqCustomItems(event) {
+    event.preventDefault();
+    const pid = Number($('#boqCustomProject').value);
+    const targetBoqId = Number($('#boqCustomTarget')?.value) || null;
+    const sourceVersionId = Number($('#boqCustomSourceVersion')?.value) || null;
+    const submit = event.target.querySelector('button[type="submit"]');
+    try {
+      if (submit) submit.disabled = true;
+      const lines = [];
+      for (const row of document.querySelectorAll('[data-custom-row]')) {
+        const fileInput = row.querySelector('.boq-custom-attachment');
+        const file = fileInput.files[0];
+        if (file && !fileInput.dataset.uploadedPath) {
+          const uploaded = await WisetrackAPI.uploadBoqAttachment(pid, file);
+          fileInput.dataset.uploadedPath = uploaded.path;
+          fileInput.dataset.uploadedName = uploaded.fileName;
+        }
+        lines.push({
+          itemId: null,
+          itemName: row.querySelector('.boq-custom-name').value.trim(),
+          unit: row.querySelector('.boq-custom-unit').value.trim(),
+          brand: row.querySelector('.boq-custom-brand').value.trim() || null,
+          costCenterId: Number(row.querySelector('.boq-custom-cost-center')?.value) || null,
+          quantity: Number(row.querySelector('.boq-custom-qty').value),
+          unitPrice: Number(row.querySelector('.boq-custom-price').value || 0),
+          description: row.querySelector('.boq-custom-description').value.trim() || null,
+          additionalConsumption: Number(row.querySelector('.boq-custom-additional-qty').value || 0),
+          additionalConsumptionUnitPrice: Number(row.querySelector('.boq-custom-additional-price').value || 0),
+          remarks: row.querySelector('.boq-custom-remark').value.trim() || null,
+          attachmentPath: fileInput.dataset.uploadedPath || null,
+          attachmentName: fileInput.dataset.uploadedName || null
+        });
+      }
+      const notes = targetBoqId ? ($('#boqCustomNotes')?.value || '').trim() : null;
+      if (targetBoqId && !notes) { showToast('Revision notes are required.', 'danger'); return; }
+      const result = await WisetrackAPI.createBoqFromMaster(pid, lines, targetBoqId, notes, sourceVersionId);
+      const versions = result?.versions || result?.Versions || [];
+      const newVersion = [...versions].sort((a, b) => Number(b.versionNo || b.VersionNo || 0) - Number(a.versionNo || a.VersionNo || 0))[0];
+      closeAllModals();
+      showToast(targetBoqId
+        ? `${lines.length} custom item(s) added to new version ${newVersion ? boqVersionLabel(newVersion, versions) : ''}.`
+        : `${lines.length} custom item(s) added to project BOQ.`);
+      await pageBoq();
+      if (targetBoqId && newVersion) await viewBoqVersion(targetBoqId, Number(newVersion.id || newVersion.Id));
+    } catch (e) { showToast(e.message || 'Could not save custom items.', 'danger'); }
+    finally { if (submit) submit.disabled = false; }
   }
 
   async function downloadBoqAttachment(encodedPath, encodedName) {
@@ -4235,11 +4466,12 @@ WTPages.switchProjView = function(view) {
       const versions = importedBoq?.versions || importedBoq?.Versions || [];
       const newVersion = [...versions].sort((a, b) => Number(b.versionNo || b.VersionNo || 0) - Number(a.versionNo || a.VersionNo || 0))[0];
       const newVersionLabel = newVersion ? boqVersionLabel(newVersion, versions) : '';
-      closeModal();
+      closeAllModals();
       showToast(targetBoqId
-        ? `Imported into new version ${newVersionLabel || ''}. Check that version in BOQ Version History.`
+        ? `Imported into new version ${newVersionLabel || ''}. New items are highlighted in green.`
         : 'Imported');
       await pageBoq();
+      if (targetBoqId && newVersion) await viewBoqVersion(targetBoqId, Number(newVersion.id || newVersion.Id));
     } catch (err) {
       showToast(err.message || 'BOQ import failed. Please retry.', 'danger');
     }
@@ -4300,25 +4532,28 @@ WTPages.switchProjView = function(view) {
       const firstLabel = boqVersionLabel(first, versions);
       const baselineLabel = boqVersionLabel(currentBaseline, versions);
       const draftLabel = `v1.${versions.length}`;
+      const newLineNos = canEditRevision ? new Set() : boqNewLineNos(sourceVersion, versions);
       openModal(`BOQ — ${esc(b.title || b.name || '#' + id)}`, `
         ${editMode && canCreate ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
           <button class="btn sm" onclick="WTPages.boqFromMaster(${id},${sourceVersionIdForSave})">Add from Master Items</button>
+          <button class="btn sm primary" onclick="WTPages.boqCustomItems(${id},${sourceVersionIdForSave})"><i class="fa-solid fa-plus"></i> Add custom item (not in Item Master)</button>
           <button class="btn sm" onclick="WTPages.boqImport(${id},${sourceVersionIdForSave})">Import vendor file</button>
         </div>` : ''}
         <div style="margin-bottom:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
           ${editMode ? `<span class="badge blue">Source version: ${esc(latestLabel)}</span><span class="badge gray">New revision: ${esc(draftLabel)}</span>` : `<span class="badge blue">${esc(b.status || b.Status || 'Draft')}</span><span class="badge gray">BOQ Version: First ${esc(firstLabel)} / Latest ${esc(latestLabel)} / Baseline ${esc(baselineLabel)}</span><span class="badge gray">Latest: ${esc(latestLabel)}</span><span class="badge green">Current Baseline: ${esc(baselineLabel)}</span>`}
           ${sourceVersion?.remarks || sourceVersion?.Remarks ? `<small style="color:var(--text-muted)">${esc(sourceVersion.remarks || sourceVersion.Remarks)}</small>` : ''}
         </div>
-        <p class="card-subtitle">${canEditRevision ? `Editing a draft for ${draftLabel}, copied from ${latestLabel}. The selected version stays unchanged; ${draftLabel} is created when you save.` : `Showing ${latestLabel}. This version is read-only. Use Add additional item to prepare a revision from this version.`}</p>
+        <p class="card-subtitle">${canEditRevision ? `Editing a draft for ${draftLabel}, copied from ${latestLabel}. To add new lines use the buttons above (each one saves its own new version). Use "Save all changes" only to change remarks / additional consumption / removals; ${draftLabel} is created when you save.` : `Showing ${latestLabel}. This version is read-only. Use Add additional item to prepare a revision from this version.`}</p>
+        ${BOQ_LEGEND_HTML}
         ${canEditRevision ? `<h3 style="margin:18px 0 8px">Revision from ${esc(latestLabel)} (Editable)</h3>` : ''}
         ${canEditRevision || canEditCostCenter ? `<div style="display:flex;justify-content:flex-end;margin:8px 0"><button class="btn primary" onclick="WTPages.saveBoqRevisionItems(${id},${sourceVersionIdForSave},${canEditRevision})">Save all changes</button></div>` : ''}
         <div class="table-wrap"><table class="table" id="boqRevisionItemsTable">
           <thead><tr><th>#</th><th>Item</th><th>CC</th><th>Unit</th><th>Purchase Price</th><th>Quantity</th><th>Description</th><th>Image</th><th>Total</th><th>Brand</th><th>Remark</th><th>Attachment</th><th>Additional Consumption</th><th>Price for Additional Consumption</th><th>Total Amount for Additional Qty</th><th>All Total</th><th>Action</th></tr></thead>
           <tbody>
             ${items.length ? items.map((it, index) => `
-              <tr data-item-id="${it.id || it.Id}" data-line-no="${it.lineNo ?? it.LineNo ?? ''}" data-unit-price="${it.unitPrice ?? it.UnitPrice ?? 0}" data-quantity="${it.quantity ?? it.Quantity ?? 0}" data-description="${esc(it.description ?? it.Description ?? '')}">
+              <tr class="${newLineNos.has(Number(it.lineNo ?? it.LineNo)) ? 'boq-row-new' : ''}" data-item-id="${it.id || it.Id}" data-line-no="${it.lineNo ?? it.LineNo ?? ''}" data-unit-price="${it.unitPrice ?? it.UnitPrice ?? 0}" data-quantity="${it.quantity ?? it.Quantity ?? 0}" data-description="${esc(it.description ?? it.Description ?? '')}">
                 <td>${index + 1}</td>
-                <td>${esc(it.itemName || it.ItemName || it.itemCode || it.ItemCode || it.item?.name || it.Item?.name || '—')}</td>
+                <td>${esc(it.itemName || it.ItemName || it.itemCode || it.ItemCode || it.item?.name || it.Item?.name || '—')}${boqItemTags(it, newLineNos)}</td>
                 <td>${canEditCostCenter ? `<select id="boqCostCenter-${it.id || it.Id}">${boqCostCenters.map(cc => `<option value="${cc.id || cc.Id}" ${Number(cc.id || cc.Id) === Number(it.costCenterId || it.CostCenterId) ? 'selected' : ''}>${esc(cc.name || cc.Name)}</option>`).join('')}</select>` : esc(it.costCenterName || it.CostCenterName || boqCostCenterNames.get(Number(it.costCenterId || it.CostCenterId)) || 'Other')}</td>
                 <td>${esc(it.unit || it.Unit || it.item?.unit?.name || it.Item?.unit?.name || '—')}</td>
                 <td>MVR ${Number(it.unitPrice ?? it.UnitPrice ?? 0).toLocaleString('en-US')}</td>
@@ -4367,9 +4602,10 @@ WTPages.switchProjView = function(view) {
         '<td><span id="boqAdditionalAmount-' + id + '">' + additionalAmount.toLocaleString('en-US') + '</span></td>',
         '<td><strong id="boqAllTotal-' + id + '">' + allTotal.toLocaleString('en-US') + '</strong></td>'
       ];
-      cells.forEach(html => {
+      cells.forEach((html, cellIndex) => {
         const newCell = document.createElement('td');
         newCell.innerHTML = html.slice(4, -5);
+        if (additionalQty > 0 && cellIndex < 3) newCell.classList.add('boq-cell-additional');
         row.insertBefore(newCell, row.lastElementChild);
       });
       if (canEditRevision) {
@@ -4425,6 +4661,7 @@ WTPages.switchProjView = function(view) {
       const costCenters = await WisetrackAPI.getCostCenters(boq.projectId || boq.ProjectId).catch(() => []);
       const costCenterNames = new Map((costCenters || []).map(cc => [Number(cc.id || cc.Id), cc.name || cc.Name || '']));
       const label = boqVersionLabel(version, versions);
+      const newLineNos = boqNewLineNos(version, versions);
       const rows = items.map((item, index) => {
         const additionalQty = Number(item.additionalConsumption ?? item.AdditionalConsumption ?? 0);
         const additionalPrice = Number(item.additionalConsumptionUnitPrice ?? item.AdditionalConsumptionUnitPrice ?? 0);
@@ -4433,9 +4670,10 @@ WTPages.switchProjView = function(view) {
         const imageUrl = item.imageUrl || item.ImageUrl || item.item?.imageUrl || item.Item?.ImageUrl;
         const attachmentPath = item.attachmentPath || item.AttachmentPath;
         const attachmentName = item.attachmentName || item.AttachmentName || 'Download';
-        return `<tr>
+        const additionalClass = additionalQty > 0 ? ' class="boq-cell-additional"' : '';
+        return `<tr class="${newLineNos.has(Number(item.lineNo ?? item.LineNo)) ? 'boq-row-new' : ''}">
           <td>${index + 1}</td>
-          <td>${esc(item.itemName || item.ItemName || item.itemCode || item.ItemCode || item.description || item.Description || '—')}</td>
+          <td>${esc(item.itemName || item.ItemName || item.itemCode || item.ItemCode || item.description || item.Description || '—')}${boqItemTags(item, newLineNos)}</td>
           <td>${esc(item.costCenterName || item.CostCenterName || costCenterNames.get(Number(item.costCenterId || item.CostCenterId)) || 'Other')}</td>
           <td>${esc(item.unit || item.Unit || item.item?.unit?.name || item.Item?.Unit?.Name || '—')}</td>
           <td>${Number(item.unitPrice ?? item.UnitPrice ?? 0).toLocaleString('en-US')}</td>
@@ -4446,9 +4684,9 @@ WTPages.switchProjView = function(view) {
           <td>${esc(item.brand || item.Brand || item.item?.brand?.name || item.Item?.Brand?.Name || '—')}</td>
           <td>${esc(item.remarks || item.Remarks || '—')}</td>
           <td>${attachmentPath ? `<button class="btn sm" onclick="WTPages.downloadBoqAttachment('${encodeURIComponent(attachmentPath)}','${encodeURIComponent(attachmentName)}')">${esc(attachmentName)}</button>` : '—'}</td>
-          <td>${additionalQty.toLocaleString('en-US')}</td>
-          <td>${additionalPrice.toLocaleString('en-US')}</td>
-          <td>${additionalAmount.toLocaleString('en-US')}</td>
+          <td${additionalClass}>${additionalQty.toLocaleString('en-US')}</td>
+          <td${additionalClass}>${additionalPrice.toLocaleString('en-US')}</td>
+          <td${additionalClass}>${additionalAmount.toLocaleString('en-US')}</td>
           <td>${Number(item.allTotal ?? item.AllTotal ?? amount + additionalAmount).toLocaleString('en-US')}</td>
           <td>—</td>
         </tr>`;
@@ -4460,6 +4698,7 @@ WTPages.switchProjView = function(view) {
           ${version.isCurrentBaseline || version.IsCurrentBaseline ? '<span class="badge green">Current Baseline</span>' : ''}
           <span>${esc(version.remarks || version.Remarks || '')}</span>
         </div>
+        ${BOQ_LEGEND_HTML}
         <div class="table-wrap boq-version-table-wrap"><table class="table"><thead><tr><th>#</th><th>Item</th><th>CC</th><th>Unit</th><th>Purchase Price</th><th>Quantity</th><th>Description</th><th>Image</th><th>Total</th><th>Brand</th><th>Remark</th><th>Attachment</th><th>Additional Consumption</th><th>Price for Additional Consumption</th><th>Total Amount for Additional Qty</th><th>All Total</th><th>Action</th></tr></thead>
           <tbody>${rows || '<tr><td colspan="17">No items in this version.</td></tr>'}</tbody></table></div>`);
       document.getElementById('modal')?.classList.add('boq-fullscreen');
@@ -4481,6 +4720,8 @@ WTPages.switchProjView = function(view) {
         ,costCenterId: Number($(`#boqCostCenter-${itemId}`)?.value) || null
       });
       showToast('Revision line saved. Earlier versions remain unchanged.');
+      closeAllModals();
+      if (document.getElementById('boqBody')) await pageBoq();
       await viewBoq(boqId);
     } catch (e) { showToast(e.message, 'danger'); }
   }
@@ -4528,6 +4769,8 @@ WTPages.switchProjView = function(view) {
       }
       if (lines.length) await WisetrackAPI.updateBoqRevisionItems(boqId, targetVersionId, lines);
       showToast(createVersionOnSave ? 'Changes saved. A new BOQ version was created; earlier versions remain unchanged.' : 'Changes saved to this BOQ version. Earlier versions remain unchanged.');
+      closeAllModals();
+      if (document.getElementById('boqBody')) await pageBoq();
       await viewBoq(boqId);
     } catch (e) { showToast(e.message || 'Could not save BOQ lines.', 'danger'); }
   }
@@ -4537,6 +4780,8 @@ WTPages.switchProjView = function(view) {
     try {
       await WisetrackAPI.removeBoqRevisionItem(boqId, versionId, itemId);
       showToast('BOQ line removed from this revision.');
+      closeAllModals();
+      if (document.getElementById('boqBody')) await pageBoq();
       await viewBoq(boqId);
     } catch (e) { showToast(e.message || 'Could not remove BOQ line.', 'danger'); }
   }
@@ -4666,6 +4911,22 @@ WTPages.switchProjView = function(view) {
           pid
         );
         const users = await WisetrackAPI.getUsers().catch(() => []);
+        const milestoneTasks = (await Promise.all(scopeIds.map(id => WisetrackAPI.getTasks(id).catch(() => []))))
+          .flatMap(rows => (typeof wtAsArray === 'function' ? wtAsArray(rows) : (rows || [])));
+        const tasksByMilestone = new Map();
+        milestoneTasks.forEach(task => {
+          const key = Number(task.milestoneId ?? task.MilestoneId);
+          if (!key) return;
+          if (!tasksByMilestone.has(key)) tasksByMilestone.set(key, []);
+          tasksByMilestone.get(key).push(task);
+        });
+        const unmappedTasks = milestoneTasks.filter(task => !(task.milestoneId ?? task.MilestoneId)).length;
+        const mappedTasksHtml = (milestone) => {
+          const rows = tasksByMilestone.get(Number(milestone.id)) || [];
+          if (!rows.length) return '<small style="display:block;color:#b45309;margin-top:4px">No tasks mapped yet</small>';
+          return `<details style="margin-top:4px"><summary style="cursor:pointer;font-size:12px;color:var(--text-muted)">${rows.length} task${rows.length === 1 ? '' : 's'} mapped</summary>
+            <ul style="margin:4px 0 0 16px;padding:0;font-size:12px">${rows.map(task => `<li>${esc(task.title || task.Title || `Task ${task.id}`)} · ${progressOf(task)}% · ${esc(String(task.status || task.Status || '').replace(/([a-z])([A-Z])/g, '$1 $2'))}</li>`).join('')}</ul></details>`;
+        };
         const milestoneFilesById = new Map(await Promise.all(ms.map(async milestone => [
           Number(milestone.id), await WisetrackAPI.getMilestoneFiles(milestone.id).catch(() => [])
         ])));
@@ -4679,7 +4940,7 @@ WTPages.switchProjView = function(view) {
           return `
           <tr>
             <td>${m.id}</td>
-            <td><strong>${esc(m.name || m.title)}</strong><small style="display:block;color:var(--text-muted)">${esc(nameOf(m._projectId || pid))} · Owner: ${esc(milestoneOwner(m.ownerId || m.OwnerId))}</small><small style="display:block;color:var(--text-muted)">${esc(withoutProjectCode(m.description || '', (projects.find(p => Number(p.id) === Number(m._projectId || pid)) || {}).code))}</small>${dependency ? `<small style="display:block;color:var(--text-muted)">Depends on: ${esc(dependency.name)}</small>` : ''}${(m.completionEvidence || m.CompletionEvidence) ? `<small style="display:block;color:var(--text-muted)">Evidence: ${esc(m.completionEvidence || m.CompletionEvidence)}</small>` : ''}${(milestoneFilesById.get(Number(m.id)) || []).map(file => `<button class="btn sm" style="margin-top:4px" onclick="WTPages.downloadTaskEvidence(${Number(file.id)})"><i class="fa-solid fa-paperclip"></i> ${esc(file.fileName || 'Evidence')}</button>`).join(' ')}</td>
+            <td><strong>${esc(m.name || m.title)}</strong><small style="display:block;color:var(--text-muted)">${esc(nameOf(m._projectId || pid))} · Owner: ${esc(milestoneOwner(m.ownerId || m.OwnerId))}</small><small style="display:block;color:var(--text-muted)">${esc(withoutProjectCode(m.description || '', (projects.find(p => Number(p.id) === Number(m._projectId || pid)) || {}).code))}</small>${dependency ? `<small style="display:block;color:var(--text-muted)">Depends on: ${esc(dependency.name)}</small>` : ''}${(m.completionEvidence || m.CompletionEvidence) ? `<small style="display:block;color:var(--text-muted)">Evidence: ${esc(m.completionEvidence || m.CompletionEvidence)}</small>` : ''}${(milestoneFilesById.get(Number(m.id)) || []).map(file => `<button class="btn sm" style="margin-top:4px" onclick="WTPages.downloadTaskEvidence(${Number(file.id)})"><i class="fa-solid fa-paperclip"></i> ${esc(file.fileName || 'Evidence')}</button>`).join(' ')}${mappedTasksHtml(m)}</td>
             <td>${esc(m.startDate || '—')} → ${esc(m.dueDate || '—')}</td>
             <td>${esc(m.status || '—')}</td>
           <td>${pct}%</td><td class="table-actions">${taskRowActionMenu(`
@@ -4688,6 +4949,7 @@ WTPages.switchProjView = function(view) {
           `)}</td>
           </tr>`;
         }).join('') : emptyRow(6, `No milestones for ${selectedLabel}.`);
+        if (ms.length && unmappedTasks) $('#tasksBody').closest('.table-wrap')?.insertAdjacentHTML('beforebegin', `<p class="card-subtitle" style="color:#b45309;margin:0 0 8px"><i class="fa-solid fa-triangle-exclamation"></i> ${unmappedTasks} task${unmappedTasks === 1 ? ' is' : 's are'} not mapped to any milestone. Edit ${unmappedTasks === 1 ? 'it' : 'them'} on the Tasks &amp; Planning page to select a milestone.</p>`);
       } else {
         const batches = await Promise.all(scopeIds.map(id => WisetrackAPI.getTasks(id)));
         const fetchedTasks = batches.flatMap((rows, i) => (typeof wtAsArray === 'function' ? wtAsArray(rows) : (rows || [])).map(t => {
@@ -4696,10 +4958,18 @@ WTPages.switchProjView = function(view) {
         }));
         const tasks = (kind === 'daily' ? fetchedTasks : filterRowsForProject(fetchedTasks, pid))
           .sort((a, b) => Number(a.id ?? a.Id) - Number(b.id ?? b.Id));
-        const [projectIssues, users] = await Promise.all([
+        const [projectIssues, users, projectMilestones] = await Promise.all([
           kind === 'planning' ? WisetrackAPI.getIssues(Number(pid)).catch(() => []) : Promise.resolve([]),
-          WisetrackAPI.getUsers().catch(() => [])
+          WisetrackAPI.getUsers().catch(() => []),
+          kind === 'planning' ? WisetrackAPI.getMilestones(Number(pid)).catch(() => []) : Promise.resolve([])
         ]);
+        const milestoneNameById = new Map((projectMilestones || []).map(m => [Number(m.id ?? m.Id), m.name || m.Name || `Milestone ${m.id ?? m.Id}`]));
+        const milestoneLine = (task) => {
+          if (kind !== 'planning') return '';
+          const name = milestoneNameById.get(Number(task.milestoneId ?? task.MilestoneId));
+          if (name) return `<small style="display:block;color:var(--text-muted);"><i class="fa-solid fa-flag"></i> Milestone: ${esc(name)}</small>`;
+          return milestoneNameById.size ? '<small style="display:block;color:#b45309;"><i class="fa-solid fa-triangle-exclamation"></i> Not mapped to a milestone</small>' : '';
+        };
         const openIssueCount = (projectIssues || []).filter(issue => !/closed|resolved/i.test(String(issue.status || issue.Status || ''))).length;
         if (typeof wtApplyTaskDisplayCodes === 'function') wtApplyTaskDisplayCodes(tasks);
         const userName = (id) => {
@@ -4786,6 +5056,7 @@ WTPages.switchProjView = function(view) {
               <td><code>${esc(typeof wtTaskCode === 'function' ? wtTaskCode(t) : (t.displayCode || 'Task-' + t.id))}</code></td>
               <td class="nest-col depth-task is-filled">
                 <strong>${esc(t.title || t.name)}</strong>
+                ${milestoneLine(t)}
                 ${kind !== 'planning' ? `<small style="display:block;color:var(--text-muted);">${esc(nameOf(t._projectId || pid))} · ${esc(withoutProjectCode(t.description || 'General Package Task', (kind === 'daily' ? dailyProjects : projects).find(p => Number(p.id) === Number(t._projectId || pid))?.code))}</small>
                 <small style="display:block;color:var(--text-muted);">Owner: ${esc(owner)}${ownerLabel ? ' · ' + esc(ownerLabel) : ''}</small>
                 <small style="display:block;color:var(--text-muted);">${esc(t.startDate || t.StartDate || 'No start date')} → ${esc(t.dueDate || t.DueDate || 'No due date')}</small>
@@ -4803,6 +5074,7 @@ WTPages.switchProjView = function(view) {
                 ${kind === 'planning' ? `<button class="btn sm icon-action" aria-label="View task details" onclick="WTPages.openTaskDetails(${t.id})"><i class="fa-solid fa-eye"></i> View details</button>` : ''}
                 ${wtUpdateBtnHtml(t.id, null, t, t._projectId || pid)}
                 ${(kind === 'planning' || kind === 'daily') ? `<button class="btn sm icon-action" aria-label="View remarks and update history" onclick="WTPages.openTaskHistory(${t.id})"><i class="fa-solid fa-eye"></i> View remarks</button>` : ''}
+                ${(kind === 'planning' || kind === 'daily') ? `<button class="btn sm icon-action" aria-label="Materials for this task" onclick="WTPages.openTaskMaterials(${t.id})"><i class="fa-solid fa-boxes-stacked"></i> Materials (BOQ)</button>` : ''}
                 ${kind === 'planning' && canCreateTask ? `<button class="btn sm primary icon-action" aria-label="Add sub-task" onclick="WTPages.openCreateSubTaskModal(${t.id})"><i class="fa-solid fa-layer-group"></i> Add sub-task</button>` : ''}
                 ${kind === 'planning' ? wtDepBtnHtml('task', t.id, t) : ''}
                 ${kind === 'planning' && (t.canDelete || t.CanDelete) ? `<button class="btn sm danger icon-action" aria-label="Delete task" onclick="WTPages.deleteTask(${t.id}, '${esc(t.title || t.name)}')"><i class="fa-solid fa-trash"></i> Delete task</button>` : ''}
@@ -5311,6 +5583,7 @@ WTPages.switchProjView = function(view) {
     let ownerOpts = '<option value="">Unassigned</option>';
     let dependOpts = '<option value="">None — can start anytime</option>';
     let milestoneOpts = '<option value="">No milestone</option>';
+    let milestoneCount = 0;
     try {
       const loaded = typeof wtLoadLiveTasksAndOwners === 'function'
         ? await wtLoadLiveTasksAndOwners()
@@ -5324,6 +5597,8 @@ WTPages.switchProjView = function(view) {
       }).join('') || `<option value="${esc(currentUserId)}" selected>Me</option>`;
       dependOpts += wtBuildDependOptions(loadedTasks, 'task', taskId);
       const milestones = await WisetrackAPI.getMilestones(pid);
+      milestoneCount = (milestones || []).length;
+      if (milestoneCount) milestoneOpts = '<option value="">Select milestone</option>';
       milestoneOpts += (milestones || []).map(m => `<option value="${m.id}" ${Number(m.id) === Number(editingTask?.milestoneId || editingTask?.MilestoneId) ? 'selected' : ''}>${esc(m.name)}${m.dueDate ? ` · Due ${esc(m.dueDate)}` : ''}</option>`).join('');
     } catch (_) { /* keep fallback */ }
     const adminDep = (typeof wtIsAdmin === 'function' && wtIsAdmin())
@@ -5339,7 +5614,8 @@ WTPages.switchProjView = function(view) {
           <div class="field full"><label>Title *</label><input id="tTitle" required value="${esc(editingTask?.title || editingTask?.Title || '')}"></div>
           <div class="field full"><label>Assign to user *</label><select id="tOwner">${ownerOpts}</select></div>
           ${adminDep}
-          <div class="field"><label>Milestone</label><select id="tMilestone">${milestoneOpts}</select></div>
+          <div class="field"><label>Milestone ${milestoneCount ? '*' : ''}</label><select id="tMilestone" ${milestoneCount ? 'required' : ''}>${milestoneOpts}</select>
+            ${milestoneCount ? '' : '<small style="color:var(--text-muted)">This project has no milestones yet. Create them on the Milestones page so tasks can be mapped.</small>'}</div>
           <div class="field"><label>Start Date</label><input id="tStartDate" type="date" value="${esc(editingTask?.startDate || editingTask?.StartDate || '')}"></div>
           <div class="field"><label>Due Date</label><input id="tDueDate" type="date" value="${esc(editingTask?.dueDate || editingTask?.DueDate || '')}"></div>
           <div class="field"><label>Status</label><select id="tStatus">${['NotStarted','InProgress','Delayed','Completed'].map(s => `<option value="${s}" ${s === taskStatus ? 'selected' : ''}>${s.replace(/([a-z])([A-Z])/g, '$1 $2')}</option>`).join('')}</select></div>
@@ -5737,6 +6013,127 @@ WTPages.switchProjView = function(view) {
     } catch (err) {
       renderHistoryModal(`<p style="color:#dc2626">${esc(err.message || 'Could not load update history.')}</p>`);
     }
+  }
+
+  // ---------- Task materials (BOQ lines planned / consumed per task) ----------
+  async function openTaskMaterials(taskId) {
+    try {
+      const data = await WisetrackAPI.getTaskMaterials(taskId);
+      const projectId = Number(data.projectId ?? data.ProjectId);
+      const options = await WisetrackAPI.getTaskMaterialOptions(projectId).catch(() => []);
+      const tasks = await WisetrackAPI.getTasks(projectId).catch(() => []);
+      const task = (typeof wtAsArray === 'function' ? wtAsArray(tasks) : (tasks || [])).find(t => Number(t.id ?? t.Id) === Number(taskId));
+      const rows = (data.materials || data.Materials || []).map(m => ({
+        id: Number(m.id ?? m.Id), boqItemId: m.boqItemId ?? m.BoqItemId, boqId: m.boqId ?? m.BoqId, lineNo: m.boqLineNo ?? m.BoqLineNo,
+        itemName: m.itemName || m.ItemName, unit: m.unit || m.Unit || '', unitPrice: Number(m.unitPrice ?? m.UnitPrice ?? 0),
+        planned: Number(m.plannedQuantity ?? m.PlannedQuantity ?? 0), savedPlanned: Number(m.plannedQuantity ?? m.PlannedQuantity ?? 0),
+        consumed: Number(m.consumedQuantity ?? m.ConsumedQuantity ?? 0), remarks: m.remarks || m.Remarks || ''
+      }));
+      window.__taskMaterials = {
+        taskId: Number(taskId), projectId, rows,
+        canPlan: !!(data.canPlan ?? data.CanPlan),
+        canRecord: !!(data.canRecordConsumption ?? data.CanRecordConsumption),
+        options: (options || []).map(o => ({
+          boqId: o.boqId ?? o.BoqId, boqItemId: o.boqItemId ?? o.BoqItemId, lineNo: o.lineNo ?? o.LineNo,
+          displayLineNo: o.displayLineNo || o.DisplayLineNo || String(o.lineNo ?? o.LineNo ?? ''), itemName: o.itemName || o.ItemName,
+          unit: o.unit || o.Unit || '', unitPrice: Number(o.unitPrice ?? o.UnitPrice ?? 0), boqQuantity: Number(o.boqQuantity ?? o.BoqQuantity ?? 0),
+          plannedInTasks: Number(o.plannedInTasks ?? o.PlannedInTasks ?? 0), boqTitle: o.boqTitle || o.BoqTitle || 'BOQ'
+        }))
+      };
+      const state = window.__taskMaterials;
+      openModal(`Materials · ${esc(task?.title || task?.Title || `Task ${taskId}`)}`, `
+        <p class="card-subtitle">Map the BOQ materials this task will use. Planned quantities across all tasks are compared with the BOQ quantity (incl. additional consumption) of the latest BOQ version.${state.canPlan ? '' : state.canRecord ? ' You can record consumed quantities; a planner maps materials.' : ' Read-only.'}</p>
+        ${state.canPlan ? `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:12px">
+          <div class="field" style="flex:1;min-width:260px;margin:0"><label>BOQ item</label><select id="taskMaterialOption"></select></div>
+          <div class="field" style="width:150px;margin:0"><label>Planned quantity</label><input id="taskMaterialQty" type="number" min="0.0001" step="0.0001" value="1"></div>
+          <button class="btn" type="button" onclick="WTPages.addTaskMaterial()"><i class="fa-solid fa-plus"></i> Add</button>
+        </div>` : ''}
+        <div class="table-wrap"><table class="table task-material-table"><thead><tr><th>BOQ #</th><th>Item</th><th>Unit</th><th>BOQ Qty</th><th>Planned in other tasks</th><th>Planned (this task)</th><th>Consumed</th><th>Balance</th><th>Consumed value</th><th>Remarks</th><th></th></tr></thead>
+          <tbody id="taskMaterialRows"></tbody></table></div>
+        ${state.canPlan || state.canRecord ? `<div class="modalfoot" style="padding:0;margin-top:12px"><button class="btn" type="button" onclick="closeModal()">Cancel</button><button class="btn primary" type="button" id="taskMaterialSave" onclick="WTPages.saveTaskMaterials()">Save materials</button></div>` : ''}`, '', 'boq-master-modal');
+      renderTaskMaterials();
+    } catch (e) { showToast(e.message || 'Could not load task materials.', 'danger'); }
+  }
+
+  function renderTaskMaterials() {
+    const state = window.__taskMaterials;
+    if (!state) return;
+    const fmt = value => Number(value || 0).toLocaleString('en-US', { maximumFractionDigits: 4 });
+    const optionFor = row => state.options.find(o => Number(o.boqId) === Number(row.boqId) && Number(o.lineNo) === Number(row.lineNo));
+    const select = $('#taskMaterialOption');
+    if (select) {
+      const used = new Set(state.rows.map(r => `${r.boqId}:${r.lineNo}`));
+      const available = state.options.filter(o => !used.has(`${o.boqId}:${o.lineNo}`));
+      select.innerHTML = available.length
+        ? available.map(o => `<option value="${o.boqItemId}">#${esc(o.displayLineNo)} · ${esc(o.itemName)} (${esc(o.unit || '—')}) · BOQ ${fmt(o.boqQuantity)} · planned ${fmt(o.plannedInTasks)}</option>`).join('')
+        : `<option value="">${state.options.length ? 'All BOQ items are already mapped' : 'No BOQ items in this project yet'}</option>`;
+    }
+    const body = $('#taskMaterialRows');
+    if (!body) return;
+    body.innerHTML = state.rows.length ? state.rows.map((row, index) => {
+      const option = optionFor(row);
+      const boqQty = option ? option.boqQuantity : null;
+      const otherPlanned = option ? Math.max(0, option.plannedInTasks - (row.id ? row.savedPlanned : 0)) : null;
+      const overAllocated = boqQty != null && otherPlanned + row.planned > boqQty + 1e-9;
+      const balance = row.planned - row.consumed;
+      return `<tr>
+        <td>${esc(option?.displayLineNo || row.lineNo || '—')}</td>
+        <td>${esc(row.itemName)}${option ? '' : '<small style="display:block;color:var(--text-muted)">Not in latest BOQ version</small>'}</td>
+        <td>${esc(row.unit || '—')}</td>
+        <td>${boqQty == null ? '—' : fmt(boqQty)}</td>
+        <td>${otherPlanned == null ? '—' : fmt(otherPlanned)}</td>
+        <td class="${overAllocated ? 'task-material-over' : ''}" title="${overAllocated ? 'Total planned across tasks exceeds the BOQ quantity' : ''}">${state.canPlan ? `<input type="number" min="0.0001" step="0.0001" value="${row.planned}" onchange="WTPages.setTaskMaterialField(${index}, 'planned', this.value)">` : fmt(row.planned)}${overAllocated ? ' <i class="fa-solid fa-triangle-exclamation"></i>' : ''}</td>
+        <td>${state.canRecord ? `<input type="number" min="0" step="0.0001" value="${row.consumed}" onchange="WTPages.setTaskMaterialField(${index}, 'consumed', this.value)">` : fmt(row.consumed)}</td>
+        <td class="${balance < 0 ? 'task-material-over' : ''}">${fmt(balance)}</td>
+        <td>MVR ${(row.consumed * row.unitPrice).toLocaleString('en-US', { maximumFractionDigits: 2 })}</td>
+        <td>${state.canRecord ? `<input value="${esc(row.remarks)}" maxlength="1000" style="width:160px" oninput="WTPages.setTaskMaterialField(${index}, 'remarks', this.value)">` : esc(row.remarks || '—')}</td>
+        <td>${state.canPlan ? `<button class="btn sm danger" type="button" title="Remove material" aria-label="Remove material" onclick="WTPages.removeTaskMaterial(${index})"><i class="fa-solid fa-xmark"></i></button>` : ''}</td>
+      </tr>`;
+    }).join('') : '<tr><td colspan="11">No materials mapped to this task yet.</td></tr>';
+  }
+
+  function setTaskMaterialField(index, field, value) {
+    const row = window.__taskMaterials?.rows[index];
+    if (!row) return;
+    row[field] = field === 'remarks' ? value : Number(value || 0);
+    // Quantities update on change (not every keystroke) so balance / over-allocation cells refresh without breaking typing.
+    if (field !== 'remarks') renderTaskMaterials();
+  }
+
+  function addTaskMaterial() {
+    const state = window.__taskMaterials;
+    const boqItemId = Number($('#taskMaterialOption')?.value);
+    const planned = Number($('#taskMaterialQty')?.value || 0);
+    if (!state || !boqItemId) { showToast('Choose a BOQ item to add.', 'danger'); return; }
+    if (!(planned > 0)) { showToast('Planned quantity must be greater than zero.', 'danger'); return; }
+    const option = state.options.find(o => Number(o.boqItemId) === boqItemId);
+    if (!option) return;
+    state.rows.push({ id: null, boqItemId, boqId: option.boqId, lineNo: option.lineNo, itemName: option.itemName, unit: option.unit, unitPrice: option.unitPrice, planned, savedPlanned: 0, consumed: 0, remarks: '' });
+    renderTaskMaterials();
+  }
+
+  function removeTaskMaterial(index) {
+    const state = window.__taskMaterials;
+    if (!state) return;
+    state.rows.splice(index, 1);
+    renderTaskMaterials();
+  }
+
+  async function saveTaskMaterials() {
+    const state = window.__taskMaterials;
+    if (!state) return;
+    if (state.rows.some(row => !(row.planned > 0))) { showToast('Planned quantity must be greater than zero for every material.', 'danger'); return; }
+    if (state.rows.some(row => row.consumed < 0)) { showToast('Consumed quantity cannot be negative.', 'danger'); return; }
+    const button = $('#taskMaterialSave');
+    try {
+      if (button) button.disabled = true;
+      await WisetrackAPI.saveTaskMaterials(state.taskId, state.rows.map(row => ({
+        id: row.id || null, boqItemId: row.boqItemId || null, plannedQuantity: row.planned, consumedQuantity: row.consumed, remarks: row.remarks || null
+      })));
+      showToast('Task materials saved.');
+      closeModal();
+    } catch (e) { showToast(e.message || 'Could not save task materials.', 'danger'); }
+    finally { if (button) button.disabled = false; }
   }
 
   async function openTaskDetails(taskId, subTaskId = null) {
@@ -7517,6 +7914,86 @@ WTPages.switchProjView = function(view) {
     catch (error) { showToast(error.message || 'Could not open inventory attachment.', 'danger'); }
   }
 
+  // ---------- Completion report: latest progress photo of each task ----------
+  const REPORT_IMAGE_EXTENSIONS = /\.(jpe?g|png|webp|gif|bmp)$/i;
+
+  // Newest image uploaded against the task (task and sub-task progress updates both attach to the task).
+  async function loadLatestTaskPhoto(task) {
+    const files = await WisetrackAPI.getTaskFiles(task.id ?? task.Id).catch(() => []);
+    const latest = (Array.isArray(files) ? files : [])
+      .filter(file => String(file.contentType || file.ContentType || '').startsWith('image/') || REPORT_IMAGE_EXTENSIONS.test(file.fileName || file.FileName || ''))
+      .sort((a, b) => new Date(b.uploadedAt || b.UploadedAt || 0) - new Date(a.uploadedAt || a.UploadedAt || 0))[0];
+    if (!latest) return null;
+    try {
+      const { blob } = await WisetrackAPI.fetchFile(`/files/${latest.id ?? latest.Id}?inline=true`);
+      const image = await reportImageToJpeg(blob);
+      return image ? { ...image, fileName: latest.fileName || latest.FileName || 'photo', uploadedAt: latest.uploadedAt || latest.UploadedAt } : null;
+    } catch (_) { return null; }
+  }
+
+  // Downscale to keep the report small and convert every format (PNG, WEBP, ...) to JPEG, which Word always renders.
+  async function reportImageToJpeg(blob, maxSide = 900) {
+    const url = URL.createObjectURL(blob);
+    try {
+      const image = await new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error('Image could not be decoded.'));
+        img.src = url;
+      });
+      const ratio = Math.min(1, maxSide / Math.max(image.naturalWidth || 1, image.naturalHeight || 1));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio));
+      const context = canvas.getContext('2d');
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+      return { base64: dataUrl.slice(dataUrl.indexOf(',') + 1), width: canvas.width, height: canvas.height };
+    } catch (_) { return null; }
+    finally { URL.revokeObjectURL(url); }
+  }
+
+  async function mapWithConcurrency(items, limit, worker) {
+    const results = new Array(items.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (next < items.length) { const index = next++; results[index] = await worker(items[index], index); }
+    }));
+    return results;
+  }
+
+  function utf8ToBase64(text) {
+    const bytes = new TextEncoder().encode(text);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(binary);
+  }
+
+  // Word opens MHTML (a "single file web page") saved as .doc and shows the embedded images,
+  // which a plain HTML .doc with data: URIs does not do reliably.
+  function buildMhtmlDocument(html, images) {
+    const boundary = '----=_WisetrackReport_' + Date.now().toString(36);
+    const wrap = base64 => base64.replace(/.{1,76}/g, '$&\r\n');
+    const parts = [
+      'MIME-Version: 1.0',
+      `Content-Type: multipart/related; boundary="${boundary}"; type="text/html"`,
+      '',
+      `--${boundary}`,
+      'Content-Type: text/html; charset="utf-8"',
+      'Content-Transfer-Encoding: base64',
+      'Content-Location: file:///C:/wisetrack-report/report.htm',
+      '',
+      wrap(utf8ToBase64(html))
+    ];
+    images.forEach(image => {
+      parts.push(`--${boundary}`, 'Content-Type: image/jpeg', 'Content-Transfer-Encoding: base64', `Content-Location: file:///C:/wisetrack-report/${image.name}`, '', wrap(image.base64));
+    });
+    parts.push(`--${boundary}--`, '');
+    return parts.join('\r\n');
+  }
+
   async function generateHandoverReport() {
     const selectedId = await selectedProjectId();
     if (typeof wtCanAction === 'function' && !wtCanAction('Closure', 'export', Number(selectedId))) { showToast('You do not have permission to generate the handover report.', 'danger'); return; }
@@ -7535,18 +8012,39 @@ WTPages.switchProjView = function(view) {
       const doneTasks = taskRows.filter(t => /complete|closed/i.test(t.status || '') || Number(t.completionPercent || 0) >= 100).length;
       const htmlList = (items, empty) => items.length ? `<ul>${items.join('')}</ul>` : `<p>${empty}</p>`;
       const escDate = value => esc(value ? wtFormatDate(value) : '—');
-      const reportHtml = `<!doctype html><html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word"><head><meta charset="utf-8"><meta http-equiv="Content-Type" content="text/html; charset=utf-8"><meta name="ProgId" content="Word.Document"><title>Project Completion & Handover Report</title><style>body{font:14px Arial,sans-serif;color:#111827;margin:32px;line-height:1.5}h1{color:#123d67;border-bottom:3px solid #123d67;padding-bottom:10px}h2{font-size:17px;color:#123d67;margin:22px 0 6px}table{width:100%;border-collapse:collapse}td,th{border:1px solid #cbd5e1;padding:7px;text-align:left}th{background:#eff6ff}.signature{display:flex;gap:50px;margin-top:48px}.signature div{width:45%;border-top:1px solid #111;padding-top:6px}@media print{body{margin:15mm}}</style></head><body>
+      showToast(`Preparing report: loading the latest progress photo for ${taskRows.length} task(s)…`, 'info');
+      const orderedTasks = taskRows.slice().sort((a, b) => Number(a.id ?? a.Id) - Number(b.id ?? b.Id));
+      if (typeof wtApplyTaskDisplayCodes === 'function') wtApplyTaskDisplayCodes(orderedTasks);
+      const photos = await mapWithConcurrency(orderedTasks, 4, task => loadLatestTaskPhoto(task));
+      const embeddedImages = [];
+      const milestoneName = new Map(milestoneRows.map(m => [Number(m.id ?? m.Id), m.name || m.Name]));
+      const taskPhotoRows = orderedTasks.map((task, index) => {
+        const photo = photos[index];
+        let photoCell = '<span style="color:#64748b">No progress photo uploaded</span>';
+        if (photo) {
+          const name = `task-${Number(task.id ?? task.Id)}.jpg`;
+          embeddedImages.push({ name, base64: photo.base64 });
+          const width = Math.min(300, photo.width);
+          const height = Math.round(photo.height * (width / photo.width));
+          photoCell = `<img src="file:///C:/wisetrack-report/${name}" width="${width}" height="${height}" alt="${esc(photo.fileName)}"><br><span style="font-size:11px;color:#64748b">${esc(photo.fileName)} · uploaded ${esc(photo.uploadedAt ? wtFormatDateTime(photo.uploadedAt) : '—')}</span>`;
+        }
+        const code = typeof wtTaskCode === 'function' ? wtTaskCode(task) : (task.displayCode || '');
+        return `<tr><td>${esc(code)}</td><td><b>${esc(task.title || task.Title)}</b><br><span style="font-size:11px;color:#64748b">Milestone: ${esc(milestoneName.get(Number(task.milestoneId ?? task.MilestoneId)) || '—')}</span></td><td>${esc(String(task.status || task.Status || '—').replace(/([a-z])([A-Z])/g, '$1 $2'))}</td><td>${Number(task.completionPercent ?? task.CompletionPercent ?? 0)}%</td><td>${photoCell}</td></tr>`;
+      });
+      const photoCount = photos.filter(Boolean).length;
+      const reportHtml = `<!doctype html><html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word"><head><meta charset="utf-8"><meta http-equiv="Content-Type" content="text/html; charset=utf-8"><meta name="ProgId" content="Word.Document"><title>Project Completion & Handover Report</title><style>body{font:14px Arial,sans-serif;color:#111827;margin:32px;line-height:1.5}h1{color:#123d67;border-bottom:3px solid #123d67;padding-bottom:10px}h2{font-size:17px;color:#123d67;margin:22px 0 6px}table{width:100%;border-collapse:collapse}td,th{border:1px solid #cbd5e1;padding:7px;text-align:left;vertical-align:top}th{background:#eff6ff}.signature{display:flex;gap:50px;margin-top:48px}.signature div{width:45%;border-top:1px solid #111;padding-top:6px}@media print{body{margin:15mm}}</style></head><body>
         <h1>Project Completion / Handover Report</h1><p><b>Project:</b> ${esc(project.name || project.Name)} · <b>Code:</b> ${esc(project.code || project.Code || '—')}</p>
         <p><b>Status:</b> ${esc(project.status || project.Status)} · <b>Project dates:</b> ${escDate(project.startDate || project.StartDate)} – ${escDate(project.endDate || project.EndDate)}</p>
         <h2>Project Summary & Scope</h2><p>${esc(project.description || project.Description || 'No scope description recorded.')}</p><p>${esc(project.profileNotes || project.ProfileNotes || '')}</p>
         <h2>Progress Summary</h2><p>${doneTasks} of ${taskRows.length} main tasks complete. Overall task completion: ${taskRows.length ? Math.round(taskRows.reduce((n,t) => n + Number(t.completionPercent || 0), 0) / taskRows.length) : 0}%.</p>
         <h2>Milestone Status</h2>${htmlList(milestoneRows.map(m => `<li>${esc(m.name || m.Name)} · ${esc(m.status || m.Status)} · ${Number(m.completionPercent || 0)}% · due ${escDate(m.dueDate || m.DueDate)}</li>`), 'No milestones recorded.')}
+        <h2>Task Progress &amp; Latest Photos</h2><p>Latest progress photo uploaded for each task (${photoCount} of ${orderedTasks.length} tasks have a photo).</p>${taskPhotoRows.length ? `<table><thead><tr><th>ID</th><th>Task</th><th>Status</th><th>Progress</th><th>Latest progress photo</th></tr></thead><tbody>${taskPhotoRows.join('')}</tbody></table>` : '<p>No tasks recorded.</p>'}
         <h2>Open Issues / Risks</h2>${htmlList(openIssues.map(i => `<li>${esc(i.title || i.Title)} · ${esc(i.priority?.name || i.Priority?.Name || 'Priority not set')} · ${esc(i.impact || i.Impact || '')}</li>`), 'No open issues recorded.')}
         <h2>Leftover Inventory Reconciliation</h2>${inventoryRows.length ? `<table><thead><tr><th>Item</th><th>Quantity</th><th>Disposition / Remarks</th></tr></thead><tbody>${inventoryRows.map(i => `<tr><td>${esc(i.description || i.Description || i.item?.name || i.Item?.Name || '—')}</td><td>${Number(i.quantity ?? i.Quantity ?? 0)}</td><td>${esc(i.remarks || i.Remarks || '—')}</td></tr>`).join('')}</tbody></table>` : '<p>Inventory reconciliation has not been recorded.</p>'}
         <h2>Handover Notes / Outstanding Actions</h2><p>Record punch-list status, warranties, manuals, keys, training and any accepted outstanding action before signature.</p><p style="min-height:70px;border-bottom:1px solid #cbd5e1"></p>
         <div class="signature"><div>Project Manager signature / date</div><div>Client / receiving representative signature / date</div></div><p style="margin-top:30px;color:#64748b">Generated ${wtFormatDateTime()}. Review, complete notes, sign, and upload the signed copy before project closure.</p>
         </body></html>`;
-      const reportBlob = new Blob(['\ufeff', reportHtml], { type: 'application/msword;charset=utf-8' });
+      const reportBlob = new Blob([buildMhtmlDocument(reportHtml, embeddedImages)], { type: 'application/msword' });
       const reportUrl = URL.createObjectURL(reportBlob);
       const downloadLink = document.createElement('a');
       const safeProjectName = String(project.name || project.Name || 'project').replace(/[^a-z0-9_-]+/gi, '-').replace(/^-|-$/g, '');
@@ -8263,7 +8761,8 @@ WTPages.switchProjView = function(view) {
     openCostImportModal, previewCostImport, changeCostImportMapping, saveCostImport,
     openDrawingModal, saveDrawing, deleteDrawing, viewDrawingFile, downloadDrawingFile, viewDrawingAttachment, previewDrawingFiles, removeDrawingSelectedFile, removeDrawingCurrentFile,
     openPurchaseModal, savePurchase, openActualModal, saveActual, deleteCost, showActualsForDate, showActualsForCc, saveVarianceExplanation, editVarianceExplanation, saveVarianceExplanationEdit, deleteVarianceExplanation,
-    boqFromMaster, saveBoqFromMaster, filterBoqMasterItems, calcBoqMasterTotal, calcBoqRevisionTotals, toggleBoqMasterLine, downloadBoqAttachment, boqImport, previewBoqImportFile, changeBoqImportMapping, saveBoqImport, downloadBoqImportTemplate, viewBoq, viewBoqVersion, editBoq, saveBoqEdit, editBoqVersionRemarks, saveBoqVersionRemarks, deleteBoqVersion, deleteBoq, createBoqRevision, saveBoqRevisionItem, saveBoqRevisionItems, removeBoqRevisionItem, markBoqRevisionItemRemoved, setBoqBaseline, downloadReport,
+    openTaskMaterials, setTaskMaterialField, addTaskMaterial, removeTaskMaterial, saveTaskMaterials,
+    boqFromMaster, saveBoqFromMaster, boqCustomItems, addBoqCustomRow, removeBoqCustomRow, calcBoqCustomRow, saveBoqCustomItems, filterBoqMasterItems, calcBoqMasterTotal, calcBoqRevisionTotals, toggleBoqMasterLine, downloadBoqAttachment, boqImport, previewBoqImportFile, changeBoqImportMapping, saveBoqImport, downloadBoqImportTemplate, viewBoq, viewBoqVersion, editBoq, saveBoqEdit, editBoqVersionRemarks, saveBoqVersionRemarks, deleteBoqVersion, deleteBoq, createBoqRevision, saveBoqRevisionItem, saveBoqRevisionItems, removeBoqRevisionItem, markBoqRevisionItemRemoved, setBoqBaseline, downloadReport,
     openMilestoneModal, saveMilestone, deleteMilestone, previewMilestoneEvidenceFiles, removeMilestoneEvidenceFile, openMilestoneTemplateModal, saveMilestoneTemplate, saveCurrentMilestonesAsTemplate, importMilestoneTemplateFile, cloneMilestoneTemplate,
     openTaskModal, openTaskImportModal, downloadTaskImportTemplate, saveTaskImport, saveTask, deleteTask, deleteSubTask, openTaskUpdateModal, onUpdateTaskChange, saveTaskUpdate, previewTaskUpdateFiles, removeTaskUpdateFile, downloadTaskEvidence, openTaskHistory, openTaskDetails, loadDailyTaskReport,
     openDependencyModal, saveDependency, focusDependency,

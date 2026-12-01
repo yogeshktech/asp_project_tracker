@@ -119,6 +119,20 @@ public class TaskService : ITaskService
         await _audit.LogAsync(userId, "Delete", "Milestone", milestoneId);
     }
 
+    // Every task must be mapped to a milestone once the project has milestones, so milestone
+    // progress (the average of its tasks) covers all planned work.
+    private async Task EnsureTaskMilestoneAsync(long projectId, long? milestoneId)
+    {
+        var milestones = await _repository.GetMilestonesAsync(projectId);
+        if (milestoneId.HasValue)
+        {
+            if (!milestones.Any(m => m.Id == milestoneId.Value))
+                throw new InvalidOperationException("Select a milestone that belongs to this project.");
+        }
+        else if (milestones.Count > 0)
+            throw new InvalidOperationException("Select the milestone this task belongs to.");
+    }
+
     private async Task EnsureMilestoneDependencyAsync(long projectId, long? milestoneId, long? dependencyId)
     {
         if (!dependencyId.HasValue) return;
@@ -287,8 +301,7 @@ public class TaskService : ITaskService
         if (userId.HasValue) await _permissions.EnsureModuleAsync(userId.Value, request.ProjectId, "Tasks", "edit");
         if (request.StartDate.HasValue && request.DueDate.HasValue && request.StartDate.Value > request.DueDate.Value)
             throw new InvalidOperationException("Task start date must be on or before its due date.");
-        if (request.MilestoneId.HasValue && !(await _repository.GetMilestonesAsync(request.ProjectId)).Any(m => m.Id == request.MilestoneId.Value))
-            throw new InvalidOperationException("Select a milestone that belongs to this project.");
+        await EnsureTaskMilestoneAsync(request.ProjectId, request.MilestoneId);
         if (request.DependsOnTaskId.HasValue || request.DependsOnSubTaskId.HasValue)
         {
             if (userId.HasValue && !await _permissions.IsAdminAsync(userId.Value))
@@ -328,8 +341,7 @@ public class TaskService : ITaskService
         if (string.IsNullOrWhiteSpace(request.Title)) throw new InvalidOperationException("Task title is required.");
         if (request.StartDate.HasValue && request.DueDate.HasValue && request.StartDate.Value > request.DueDate.Value)
             throw new InvalidOperationException("Task start date must be on or before its due date.");
-        if (request.MilestoneId.HasValue && !(await _repository.GetMilestonesAsync(task.ProjectId)).Any(m => m.Id == request.MilestoneId.Value))
-            throw new InvalidOperationException("Select a milestone that belongs to this project.");
+        await EnsureTaskMilestoneAsync(task.ProjectId, request.MilestoneId);
         var isAdmin = await _permissions.IsAdminAsync(userId);
         if (!isAdmin && (request.DependsOnTaskId.HasValue || request.DependsOnSubTaskId.HasValue))
             throw new UnauthorizedAccessException("Only Admin can set a dependency.");

@@ -41,6 +41,7 @@ public class AppDbContext : DbContext
     public DbSet<SubTask> SubTasks => Set<SubTask>();
     public DbSet<TaskUpdate> TaskUpdates => Set<TaskUpdate>();
     public DbSet<TaskAttachment> TaskAttachments => Set<TaskAttachment>();
+    public DbSet<TaskMaterial> TaskMaterials => Set<TaskMaterial>();
     public DbSet<PurchaseCost> PurchaseCosts => Set<PurchaseCost>();
     public DbSet<ActualCost> ActualCosts => Set<ActualCost>();
     public DbSet<IssuePriority> IssuePriorities => Set<IssuePriority>();
