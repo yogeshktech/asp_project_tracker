@@ -275,6 +275,8 @@ public class BOQImportDto
     public string Title { get; set; } = string.Empty;
     public string? Remarks { get; set; }
     public bool Commit { get; set; }
+    /// <summary>Currency of the prices in the file. USD prices are converted with the project's USD multiplier; empty = project currency.</summary>
+    public string? PriceCurrency { get; set; }
     public Dictionary<string, string>? ColumnMapping { get; set; }
     public List<BOQImportLineDto> Lines { get; set; } = new();
 }
@@ -309,6 +311,8 @@ public class BoqFromMasterLineRequest
     public string? ItemName { get; set; }
     public string? Unit { get; set; }
     public string? Brand { get; set; }
+    /// <summary>Custom items only: currency of UnitPrice / AdditionalConsumptionUnitPrice (empty = project currency). Item Master lines use the item's currency.</summary>
+    public string? PriceCurrency { get; set; }
     public long? CostCenterId { get; set; }
     public decimal Quantity { get; set; }
     public decimal UnitPrice { get; set; }

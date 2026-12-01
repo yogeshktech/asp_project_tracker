@@ -24,6 +24,18 @@ public interface IBOQService
     Task<BoqItem?> UpdateRevisionItemAsync(long boqId, long versionId, long itemId, UpdateBoqVersionItemRequest request, long userId);
     Task<List<BoqItem>> UpdateRevisionItemsAsync(long boqId, long versionId, List<UpdateBoqRevisionLineRequest> lines, long userId);
     Task<bool> RemoveRevisionItemAsync(long boqId, long versionId, long itemId, long userId);
+    Task<BoqCurrencyInfo?> GetCurrencyAsync(long projectId);
+    Task<BoqCurrencyInfo> SetUsdExchangeRateAsync(long projectId, decimal? rate, long userId);
+}
+
+public sealed class BoqCurrencyInfo
+{
+    public long ProjectId { get; set; }
+    public string Currency { get; set; } = "USD";
+    /// <summary>Multiplier in effect (own or inherited from a parent project); 1 for USD projects; null when not set.</summary>
+    public decimal? UsdExchangeRate { get; set; }
+    public decimal? OwnUsdExchangeRate { get; set; }
+    public long? RateInheritedFromProjectId { get; set; }
 }
 
 public class BOQService : IBOQService
@@ -146,11 +158,17 @@ public class BOQService : IBOQService
 
         }
 
+        var currency = await GetCurrencyAsync(dto.ProjectId) ?? throw new InvalidOperationException("Project not found.");
+        var importCurrency = NormalizePriceCurrency(dto.PriceCurrency, currency.Currency);
+        try { PriceConversion.For(importCurrency, currency); }
+        catch (InvalidOperationException ex) { result.Errors.Add(new BOQValidationErrorDto { Row = 0, Field = "Currency", Message = ex.Message }); }
+
         result.ErrorCount = result.Errors.Count;
         result.IsValid = result.ErrorCount == 0;
 
         if (!dto.Commit || !result.IsValid)
             return result;
+        var importConversion = PriceConversion.For(importCurrency, currency);
 
         var projectCenters = await _db.CostCenters.Where(c => c.ProjectId == dto.ProjectId).ToListAsync();
         var otherCenter = projectCenters.FirstOrDefault(c => c.Name == "Other");
@@ -199,6 +217,7 @@ public class BOQService : IBOQService
                 CostCenterId = item.CostCenterId,
                 LineNo = item.LineNo, DisplayLineNo = item.DisplayLineNo, Description = item.Description,
                 Quantity = item.Quantity, UnitPrice = item.UnitPrice, Amount = item.Amount,
+                SourceCurrency = item.SourceCurrency, SourceUnitPrice = item.SourceUnitPrice, ExchangeRate = item.ExchangeRate,
                 AdditionalConsumption = item.AdditionalConsumption, AdditionalConsumptionUnitPrice = item.AdditionalConsumptionUnitPrice,
                 AdditionalConsumptionAmount = item.AdditionalConsumptionAmount, AllTotal = item.AllTotal, Unit = item.Unit,
                 Brand = item.Brand, ImageUrl = item.ImageUrl, Remarks = item.Remarks,
@@ -231,6 +250,8 @@ public class BOQService : IBOQService
                 itemId = masterItem?.Id;
             }
 
+            var importUnitPrice = importConversion.Convert(l.UnitPrice);
+            var importAdditionalPrice = importConversion.Convert(l.AdditionalConsumptionUnitPrice);
             lines.Add(new BoqItem
             {
                 BoqVersionId = version.Id,
@@ -242,12 +263,15 @@ public class BOQService : IBOQService
                 DisplayLineNo = l.DisplayLineNo ?? (dto.BoqId.HasValue ? lines.Count + 1 : l.LineNo ?? lines.Count + 1).ToString(),
                 Description = l.Description,
                 Quantity = l.Quantity,
-                UnitPrice = l.UnitPrice,
-                Amount = l.Quantity * l.UnitPrice,
+                UnitPrice = importUnitPrice,
+                SourceCurrency = importConversion.SourceCurrency,
+                SourceUnitPrice = importConversion.IsConverted ? l.UnitPrice : null,
+                ExchangeRate = importConversion.Rate,
+                Amount = l.Quantity * importUnitPrice,
                 AdditionalConsumption = l.AdditionalConsumption,
-                AdditionalConsumptionUnitPrice = l.AdditionalConsumptionUnitPrice,
-                AdditionalConsumptionAmount = l.AdditionalConsumption * l.AdditionalConsumptionUnitPrice,
-                AllTotal = (l.Quantity * l.UnitPrice) + (l.AdditionalConsumption * l.AdditionalConsumptionUnitPrice),
+                AdditionalConsumptionUnitPrice = importAdditionalPrice,
+                AdditionalConsumptionAmount = l.AdditionalConsumption * importAdditionalPrice,
+                AllTotal = (l.Quantity * importUnitPrice) + (l.AdditionalConsumption * importAdditionalPrice),
                 Unit = l.Unit ?? masterItem?.Unit?.Name,
                 Brand = l.Brand ?? masterItem?.Brand?.Name,
                 ImageUrl = masterItem?.ImageUrl,
@@ -275,8 +299,9 @@ public class BOQService : IBOQService
             _db.CostCenters.Add(otherCenter);
             await _db.SaveChangesAsync();
         }
+        var currency = await GetCurrencyAsync(projectId) ?? throw new InvalidOperationException("Project not found.");
         // Item is null for a custom line that the user typed in instead of picking from Item Master.
-        var items = new List<(BoqFromMasterLineRequest Request, Item? Item)>();
+        var items = new List<(BoqFromMasterLineRequest Request, Item? Item, PriceConversion Conversion)>();
         foreach (var line in requestedLines)
         {
             var label = line.ItemId.HasValue ? $"item {line.ItemId}" : $"custom item '{line.ItemName?.Trim()}'";
@@ -297,7 +322,13 @@ public class BOQService : IBOQService
             }
             if (line.CostCenterId.HasValue && !await _db.CostCenters.AnyAsync(c => c.Id == line.CostCenterId.Value && c.ProjectId == projectId))
                 throw new InvalidOperationException($"Cost Centre does not belong to this project for {label}.");
-            items.Add((line, item));
+            var sourceCurrency = item != null
+                ? NormalizePriceCurrency(item.Currency, currency.Currency)
+                : NormalizePriceCurrency(line.PriceCurrency, currency.Currency);
+            PriceConversion conversion;
+            try { conversion = PriceConversion.For(sourceCurrency, currency); }
+            catch (InvalidOperationException ex) { throw new InvalidOperationException($"{ex.Message} ({(item?.Name ?? line.ItemName?.Trim() ?? label)})"); }
+            items.Add((line, item, conversion));
         }
         await using var transaction = await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
         Boq boq;
@@ -323,6 +354,7 @@ public class BOQService : IBOQService
                 CostCenterId = item.CostCenterId,
                 LineNo = item.LineNo, DisplayLineNo = item.DisplayLineNo, Description = item.Description,
                 Quantity = item.Quantity, UnitPrice = item.UnitPrice, Amount = item.Amount,
+                SourceCurrency = item.SourceCurrency, SourceUnitPrice = item.SourceUnitPrice, ExchangeRate = item.ExchangeRate,
                 AdditionalConsumption = item.AdditionalConsumption, AdditionalConsumptionUnitPrice = item.AdditionalConsumptionUnitPrice,
                 AdditionalConsumptionAmount = item.AdditionalConsumptionAmount, AllTotal = item.AllTotal, Unit = item.Unit,
                 Brand = item.Brand, ImageUrl = item.ImageUrl, Remarks = item.Remarks,
@@ -350,7 +382,10 @@ public class BOQService : IBOQService
             var item = selection.Item;
             var request = selection.Request;
             var customName = request.ItemName?.Trim();
-            var unitPrice = item?.UnitPrice ?? request.UnitPrice;
+            var conversion = selection.Conversion;
+            var sourcePrice = item?.UnitPrice ?? request.UnitPrice;
+            var unitPrice = conversion.Convert(sourcePrice);
+            var additionalPrice = conversion.Convert(request.AdditionalConsumptionUnitPrice);
             lines.Add(new BoqItem
             {
                 BoqVersionId = version.Id,
@@ -365,11 +400,14 @@ public class BOQService : IBOQService
                     : string.IsNullOrWhiteSpace(request.Description) ? customName : request.Description.Trim(),
                 Quantity = request.Quantity,
                 UnitPrice = unitPrice,
+                SourceCurrency = conversion.SourceCurrency,
+                SourceUnitPrice = conversion.IsConverted ? sourcePrice : null,
+                ExchangeRate = conversion.Rate,
                 Amount = request.Quantity * unitPrice,
                 AdditionalConsumption = request.AdditionalConsumption,
-                AdditionalConsumptionUnitPrice = request.AdditionalConsumptionUnitPrice,
-                AdditionalConsumptionAmount = request.AdditionalConsumption * request.AdditionalConsumptionUnitPrice,
-                AllTotal = (request.Quantity * unitPrice) + (request.AdditionalConsumption * request.AdditionalConsumptionUnitPrice),
+                AdditionalConsumptionUnitPrice = additionalPrice,
+                AdditionalConsumptionAmount = request.AdditionalConsumption * additionalPrice,
+                AllTotal = (request.Quantity * unitPrice) + (request.AdditionalConsumption * additionalPrice),
                 Unit = item?.Unit?.Name ?? request.Unit?.Trim(),
                 Brand = item?.Brand?.Name ?? (string.IsNullOrWhiteSpace(request.Brand) ? null : request.Brand.Trim()),
                 ImageUrl = item?.ImageUrl,
@@ -383,6 +421,80 @@ public class BOQService : IBOQService
         await transaction.CommitAsync();
         if (boqId.HasValue) await _audit.LogAsync(userId, "ImportMasterRevision", "BOQ", boq.Id, $"Version {version.VersionNo}; {requestedLines.Count(l => l.ItemId.HasValue)} Item Master and {requestedLines.Count(l => !l.ItemId.HasValue)} custom lines added");
         return await _repository.GetAsync(boq.Id) ?? boq;
+    }
+
+    /// <summary>Project currency and the USD multiplier; a sub-project without its own multiplier uses the nearest parent's.</summary>
+    public async Task<BoqCurrencyInfo?> GetCurrencyAsync(long projectId)
+    {
+        var project = await _db.Projects.AsNoTracking().Where(p => p.Id == projectId)
+            .Select(p => new { p.Id, p.Currency, p.UsdExchangeRate, p.ParentProjectId }).FirstOrDefaultAsync();
+        if (project == null) return null;
+        var currencyCode = string.IsNullOrWhiteSpace(project.Currency) ? "USD" : project.Currency.Trim().ToUpperInvariant();
+        decimal? rate = project.UsdExchangeRate;
+        long? inheritedFrom = null;
+        var parentId = project.ParentProjectId;
+        var seen = new HashSet<long> { project.Id };
+        while (!rate.HasValue && parentId.HasValue && seen.Add(parentId.Value))
+        {
+            var parent = await _db.Projects.AsNoTracking().Where(p => p.Id == parentId.Value)
+                .Select(p => new { p.Id, p.Currency, p.UsdExchangeRate, p.ParentProjectId }).FirstOrDefaultAsync();
+            if (parent == null) break;
+            if (parent.UsdExchangeRate.HasValue && string.Equals(parent.Currency, currencyCode, StringComparison.OrdinalIgnoreCase))
+            {
+                rate = parent.UsdExchangeRate;
+                inheritedFrom = parent.Id;
+            }
+            parentId = parent.ParentProjectId;
+        }
+        return new BoqCurrencyInfo
+        {
+            ProjectId = projectId, Currency = currencyCode,
+            UsdExchangeRate = currencyCode == "USD" ? 1m : rate,
+            OwnUsdExchangeRate = project.UsdExchangeRate,
+            RateInheritedFromProjectId = inheritedFrom
+        };
+    }
+
+    public async Task<BoqCurrencyInfo> SetUsdExchangeRateAsync(long projectId, decimal? rate, long userId)
+    {
+        await _permissions.EnsureModuleAsync(userId, projectId, "BOQ", "update");
+        if (rate.HasValue && (rate.Value <= 0 || rate.Value > 1_000_000m))
+            throw new InvalidOperationException("The USD multiplier must be greater than zero.");
+        var project = await _db.Projects.FirstOrDefaultAsync(p => p.Id == projectId) ?? throw new InvalidOperationException("Project not found.");
+        if (string.Equals(project.Currency, "USD", StringComparison.OrdinalIgnoreCase) && rate.HasValue)
+            throw new InvalidOperationException("This project already uses USD, so no multiplier is needed.");
+        var previous = project.UsdExchangeRate;
+        project.UsdExchangeRate = rate.HasValue ? Math.Round(rate.Value, 6) : null;
+        project.UpdatedAt = DateTime.UtcNow;
+        await _db.SaveChangesAsync();
+        await _audit.LogAsync(userId, "UpdateUsdMultiplier", "Project", projectId,
+            $"USD → {project.Currency} multiplier changed from {previous?.ToString("0.######") ?? "not set"} to {project.UsdExchangeRate?.ToString("0.######") ?? "not set"}");
+        return (await GetCurrencyAsync(projectId))!;
+    }
+
+    private static string NormalizePriceCurrency(string? currency, string projectCurrency) =>
+        string.IsNullOrWhiteSpace(currency) ? projectCurrency : currency.Trim().ToUpperInvariant();
+
+    /// <summary>How prices entered in one currency become project-currency prices.</summary>
+    private sealed class PriceConversion
+    {
+        public string? SourceCurrency { get; private init; }
+        public decimal? Rate { get; private init; }
+        public bool IsConverted => Rate.HasValue;
+
+        public decimal Convert(decimal price) => Rate.HasValue ? Math.Round(price * Rate.Value, 2, MidpointRounding.AwayFromZero) : price;
+
+        public static PriceConversion For(string sourceCurrency, BoqCurrencyInfo project)
+        {
+            if (string.Equals(sourceCurrency, project.Currency, StringComparison.OrdinalIgnoreCase)) return new PriceConversion();
+            if (sourceCurrency == "USD")
+            {
+                if (!project.UsdExchangeRate.HasValue)
+                    throw new InvalidOperationException($"Prices are in USD but the project uses {project.Currency}. Set the USD → {project.Currency} multiplier on the BOQ page first.");
+                return new PriceConversion { SourceCurrency = "USD", Rate = project.UsdExchangeRate };
+            }
+            throw new InvalidOperationException($"Prices in {sourceCurrency} cannot be converted to {project.Currency}. Only USD prices can be converted with the multiplier.");
+        }
     }
 
     public async Task<BoqVersion> CreateRevisionAsync(long boqId, string? remarks, long userId, long? sourceVersionId = null)
@@ -417,6 +529,9 @@ public class BOQService : IBOQService
             Description = item.Description,
             Quantity = item.Quantity,
             UnitPrice = item.UnitPrice,
+            SourceCurrency = item.SourceCurrency,
+            SourceUnitPrice = item.SourceUnitPrice,
+            ExchangeRate = item.ExchangeRate,
             Amount = item.Amount,
             AdditionalConsumption = item.AdditionalConsumption,
             AdditionalConsumptionUnitPrice = item.AdditionalConsumptionUnitPrice,

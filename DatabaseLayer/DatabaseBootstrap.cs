@@ -95,6 +95,14 @@ public static class DatabaseBootstrap
         await db.Database.ExecuteSqlRawAsync("""ALTER TABLE boq_items ADD COLUMN IF NOT EXISTS cost_center_id BIGINT NULL REFERENCES cost_centers(id) ON DELETE SET NULL""");
     }
 
+    public static async Task EnsureBoqCurrencySchemaAsync(AppDbContext db)
+    {
+        await db.Database.ExecuteSqlRawAsync("""ALTER TABLE projects ADD COLUMN IF NOT EXISTS usd_exchange_rate NUMERIC(18,6) NULL""");
+        await db.Database.ExecuteSqlRawAsync("""ALTER TABLE boq_items ADD COLUMN IF NOT EXISTS source_currency VARCHAR(10) NULL""");
+        await db.Database.ExecuteSqlRawAsync("""ALTER TABLE boq_items ADD COLUMN IF NOT EXISTS source_unit_price NUMERIC(18,4) NULL""");
+        await db.Database.ExecuteSqlRawAsync("""ALTER TABLE boq_items ADD COLUMN IF NOT EXISTS exchange_rate NUMERIC(18,6) NULL""");
+    }
+
     public static async Task EnsureTaskMaterialsSchemaAsync(AppDbContext db)
     {
         await db.Database.ExecuteSqlRawAsync(

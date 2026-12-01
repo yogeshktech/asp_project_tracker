@@ -326,6 +326,8 @@ const WisetrackAPI = {
   updateBoqRevisionItem(id, versionId, itemId, data) { return this.put(`/boq/${id}/versions/${versionId}/items/${itemId}`, data); },
   updateBoqRevisionItems(id, versionId, lines) { return this.put(`/boq/${id}/versions/${versionId}/items`, lines); },
   removeBoqRevisionItem(id, versionId, itemId) { return this.del(`/boq/${id}/versions/${versionId}/items/${itemId}`); },
+  getBoqCurrency(projectId) { return this.get(`/boq/currency/${projectId}`); },
+  setBoqUsdRate(projectId, usdExchangeRate) { return this.put(`/boq/currency/${projectId}`, { usdExchangeRate }); },
   importBoq(data) { return this.post('/boq/import', data); },
   importBoqFile(data) { return this._fetch('/boq/import-file', { method: 'POST', body: data }); },
   previewBoqImportFile(data) { return this._fetch('/boq/import-file/preview', { method: 'POST', body: data }); },

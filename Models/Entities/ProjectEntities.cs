@@ -34,6 +34,8 @@ public class Project
     public string? ClientName { get; set; }
     public string? Sponsor { get; set; }
     public string Currency { get; set; } = "USD";
+    /// <summary>Multiplier that converts a USD price into the project currency (e.g. 15.42 for an MVR project).</summary>
+    public decimal? UsdExchangeRate { get; set; }
     public bool AllowExternalView { get; set; }
     public string Name { get; set; } = string.Empty;
     public string? Code { get; set; }

@@ -99,6 +99,7 @@ using (var scope = app.Services.CreateScope())
         await DatabaseBootstrap.EnsureCostCentreBoqSchemaAsync(db);
         await DatabaseBootstrap.EnsureTaskCompletionEvidenceSchemaAsync(db);
         await DatabaseBootstrap.EnsureTaskMaterialsSchemaAsync(db);
+        await DatabaseBootstrap.EnsureBoqCurrencySchemaAsync(db);
         await DatabaseBootstrap.EnsureUserResortAccessSchemaAsync(db);
     }
     catch (Exception ex)

@@ -194,6 +194,7 @@ public class BOQController : ControllerBase
                 SourceVersionId = request.SourceVersionId,
                 Title = string.IsNullOrWhiteSpace(request.Title) ? Path.GetFileNameWithoutExtension(request.File.FileName) : request.Title,
                 Commit = request.Commit,
+                PriceCurrency = request.PriceCurrency,
                 Lines = lines
             }, UserId);
             return Ok(result);
@@ -221,6 +222,22 @@ public class BOQController : ControllerBase
             return BadRequest(new { message = "Choose a non-empty CSV or XLSX file." });
         try { return Ok(await BOQSpreadsheetReader.PreviewAsync(request.File, request.Worksheet)); }
         catch (InvalidDataException ex) { return BadRequest(new { message = ex.Message }); }
+    }
+
+    /// <summary>Project currency and the USD multiplier used to convert USD prices in BOQs.</summary>
+    [HttpGet("currency/{projectId:long}")]
+    public async Task<IActionResult> GetCurrency(long projectId)
+    {
+        if (!await _permissions.CanViewModuleAsync(UserId, projectId, "BOQ")) return Forbid();
+        var info = await _boqService.GetCurrencyAsync(projectId);
+        return info == null ? NotFound(new { message = "Project not found." }) : Ok(info);
+    }
+
+    [HttpPut("currency/{projectId:long}")]
+    public async Task<IActionResult> SetCurrency(long projectId, [FromBody] SetBoqCurrencyRequest request)
+    {
+        try { return Ok(await _boqService.SetUsdExchangeRateAsync(projectId, request.UsdExchangeRate, UserId)); }
+        catch (InvalidOperationException ex) { return BadRequest(new { message = ex.Message }); }
     }
 
     [HttpPost("from-master")]
@@ -269,6 +286,7 @@ public sealed class BOQFileImportRequest
     public bool Commit { get; set; }
     public string? Worksheet { get; set; }
     public string? ColumnMapping { get; set; }
+    public string? PriceCurrency { get; set; }
     public IFormFile File { get; set; } = null!;
 }
 
@@ -548,6 +566,11 @@ internal static class BOQSpreadsheetReader
         }
         return output;
     }
+}
+
+public sealed class SetBoqCurrencyRequest
+{
+    public decimal? UsdExchangeRate { get; set; }
 }
 
 public class BoqFromMasterRequest

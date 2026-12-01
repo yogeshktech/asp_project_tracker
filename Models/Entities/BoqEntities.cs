@@ -46,6 +46,10 @@ public class BoqItem
     public string? Description { get; set; }
     public decimal Quantity { get; set; }
     public decimal UnitPrice { get; set; }
+    /// <summary>When the price was entered in another currency (e.g. USD): that currency, the original price and the multiplier used.</summary>
+    public string? SourceCurrency { get; set; }
+    public decimal? SourceUnitPrice { get; set; }
+    public decimal? ExchangeRate { get; set; }
     public decimal Amount { get; set; }
     public decimal AdditionalConsumption { get; set; }
     public decimal AdditionalConsumptionUnitPrice { get; set; }

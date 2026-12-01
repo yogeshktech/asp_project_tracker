@@ -39,7 +39,8 @@ public sealed class TaskMaterialsController : ControllerBase
         var canPlan = await CanPlanAsync(task.ProjectId);
         var canRecord = canPlan || await IsAssigneeAsync(task.Id, task.AssignedTo);
         var materials = await _db.TaskMaterials.AsNoTracking().Where(m => m.TaskId == taskId).OrderBy(m => m.BoqLineNo).ThenBy(m => m.Id).ToListAsync();
-        return Ok(new { taskId, task.ProjectId, canPlan, canRecordConsumption = canRecord, materials });
+        var currency = await _db.Projects.AsNoTracking().Where(p => p.Id == task.ProjectId).Select(p => p.Currency).FirstOrDefaultAsync() ?? "USD";
+        return Ok(new { taskId, task.ProjectId, currency, canPlan, canRecordConsumption = canRecord, materials });
     }
 
     /// <summary>Lines of the latest version of each BOQ in the project, with quantities already planned across all tasks.</summary>

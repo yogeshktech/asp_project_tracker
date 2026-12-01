@@ -3889,6 +3889,82 @@ WTPages.switchProjView = function(view) {
   }
 
   // ---------- BOQ ----------
+  // ---------- BOQ currency (project currency + USD multiplier) ----------
+  async function boqCurrencyInfo(projectId) {
+    try {
+      const info = await WisetrackAPI.getBoqCurrency(projectId);
+      const rate = info.usdExchangeRate ?? info.UsdExchangeRate;
+      return {
+        currency: String(info.currency || info.Currency || 'USD').toUpperCase(),
+        rate: rate == null ? null : Number(rate),
+        own: info.ownUsdExchangeRate ?? info.OwnUsdExchangeRate ?? null,
+        inheritedFrom: info.rateInheritedFromProjectId ?? info.RateInheritedFromProjectId ?? null
+      };
+    } catch (_) { return { currency: 'USD', rate: null, own: null, inheritedFrom: null }; }
+  }
+
+  function boqMoney(value, currency) {
+    return `${currency} ${Number(value || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+  }
+
+  // Multiplier that turns a price in `sourceCurrency` into project currency; null when it cannot be converted.
+  function boqRateFor(sourceCurrency, info) {
+    const source = String(sourceCurrency || info.currency).toUpperCase();
+    if (source === info.currency) return 1;
+    if (source === 'USD' && info.rate) return info.rate;
+    return null;
+  }
+
+  function boqPriceCell(item, currency) {
+    const price = Number(item.unitPrice ?? item.UnitPrice ?? 0);
+    const sourceCurrency = item.sourceCurrency || item.SourceCurrency;
+    const sourcePrice = item.sourceUnitPrice ?? item.SourceUnitPrice;
+    const rate = item.exchangeRate ?? item.ExchangeRate;
+    const note = sourceCurrency && sourcePrice != null && rate
+      ? `<small style="display:block;color:var(--text-muted);white-space:nowrap">${esc(sourceCurrency)} ${Number(sourcePrice).toLocaleString('en-US', { maximumFractionDigits: 4 })} × ${Number(rate).toLocaleString('en-US', { maximumFractionDigits: 6 })}</small>`
+      : '';
+    return `${esc(boqMoney(price, currency))}${note}`;
+  }
+
+  async function renderBoqCurrencyBar(projectId) {
+    const bar = $('#boqCurrencyBar');
+    if (!bar) return;
+    const info = await boqCurrencyInfo(projectId);
+    const canUpdate = !wtCan || wtCan('BOQ', 'update', Number(projectId));
+    if (info.currency === 'USD') {
+      bar.innerHTML = `<i class="fa-solid fa-coins"></i> All BOQ prices are shown in the project currency: <b>USD</b>.`;
+      return;
+    }
+    const rateText = info.rate
+      ? `<b>1 USD = ${info.rate.toLocaleString('en-US', { maximumFractionDigits: 6 })} ${esc(info.currency)}</b>${info.inheritedFrom ? ' <small>(from the parent project)</small>' : ''}`
+      : '<b class="text-danger" style="color:var(--danger,#b91c1c)">not set</b>';
+    bar.innerHTML = `<i class="fa-solid fa-coins"></i> All BOQ prices are shown in the project currency: <b>${esc(info.currency)}</b>. USD → ${esc(info.currency)} multiplier: ${rateText}. USD purchase prices are converted as <i>Purchase Price in USD × Multiplier</i>.
+      ${canUpdate ? `<button class="btn sm" type="button" style="margin-left:8px" onclick="WTPages.editBoqUsdRate(${Number(projectId)})"><i class="fa-solid fa-pen"></i> ${info.own ? 'Change' : 'Set'} multiplier</button>` : ''}`;
+  }
+
+  async function editBoqUsdRate(projectId) {
+    const info = await boqCurrencyInfo(projectId);
+    openModal(`USD → ${esc(info.currency)} multiplier`, `
+      <form onsubmit="WTPages.saveBoqUsdRate(event, ${Number(projectId)})">
+        <p class="card-subtitle">Used when a purchase price is in USD (Item Master items priced in USD, or custom/imported items entered in USD). Price in ${esc(info.currency)} = Price in USD × multiplier. Lines already in a BOQ keep the multiplier they were saved with.</p>
+        <div class="field"><label>1 USD = ? ${esc(info.currency)} *</label><input id="boqUsdRate" type="number" min="0.000001" step="0.000001" value="${info.own ?? ''}" placeholder="e.g. 15.42" required></div>
+        ${info.inheritedFrom && !info.own ? `<small class="card-subtitle">Currently using ${info.rate} from the parent project.</small>` : ''}
+        <div class="modalfoot" style="padding:0;margin-top:12px"><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" type="submit">Save multiplier</button></div>
+      </form>`);
+  }
+
+  async function saveBoqUsdRate(event, projectId) {
+    event.preventDefault();
+    const rate = Number($('#boqUsdRate')?.value);
+    if (!(rate > 0)) { showToast('Enter a multiplier greater than zero.', 'danger'); return; }
+    try {
+      await WisetrackAPI.setBoqUsdRate(projectId, rate);
+      closeModal();
+      showToast('USD multiplier saved.');
+      if (document.getElementById('boqCurrencyBar')) await renderBoqCurrencyBar(projectId);
+    } catch (e) { showToast(e.message || 'Could not save the multiplier.', 'danger'); }
+  }
+
   async function pageBoq() {
     const el = root();
     const pid = await selectedProjectId();
@@ -3901,6 +3977,7 @@ WTPages.switchProjView = function(view) {
       ` ${canCreateBoq ? `<button class="btn" id="boqFromMasterButton" disabled onclick="WTPages.boqFromMaster()">From Master Items</button>` : ''}
         ${canCreateBoq ? `<button class="btn" id="boqCustomItemButton" disabled onclick="WTPages.boqCustomItems()">Custom Items</button>` : ''}
         ${canImportBoq ? `<button class="btn primary" id="boqImportButton" disabled onclick="WTPages.boqImport()">Import vendor file (CSV)</button>` : ''}`)
+      + '<div id="boqCurrencyBar" class="boq-currency-bar"></div>'
       + tableWrap(['SR NO', 'Title', 'Status', 'BOQ Version (First / Baseline)', 'Created', 'Actions'], 'boqBody')
       + '<h3 style="margin:22px 0 10px">BOQ Version History</h3>'
       + tableWrap(['BOQ', 'Version', 'Created', 'Revision Notes', 'Baseline', 'Actions'], 'boqVersionsBody');
@@ -3909,6 +3986,7 @@ WTPages.switchProjView = function(view) {
       $('#boqVersionsBody').innerHTML = emptyRow(6, 'No project available.');
       return;
     }
+    renderBoqCurrencyBar(pid);
     try {
       const scopeIds = await projectScopeIds(pid);
       const batches = await Promise.all(scopeIds.map(id => WisetrackAPI.getBoqs(id)));
@@ -4021,34 +4099,39 @@ WTPages.switchProjView = function(view) {
     const pid = Number(targetBoq?.projectId || targetBoq?.ProjectId) || await selectedProjectId();
     const items = (await WisetrackAPI.getItems()).filter(i => i.isActive !== false);
     const costCenters = await WisetrackAPI.getCostCenters(pid);
+    const money = await boqCurrencyInfo(pid);
     if (!items.length) { showToast('Item Master is empty. Use "Custom Items" to add items that are not in Item Master.', 'danger'); return; }
+    const itemCurrency = item => String(item.currency || item.Currency || 'USD').toUpperCase();
+    const needsRate = items.some(i => itemCurrency(i) === 'USD' && money.currency !== 'USD') && !money.rate;
     openModal(targetBoqId ? 'Add Item Master items to new BOQ revision' : 'Reuse Item Master items', `
       <form onsubmit="WTPages.saveBoqFromMaster(event)">
         <input type="hidden" id="boqMasterProject" value="${pid}">
         <input type="hidden" id="boqMasterTarget" value="${targetBoqId || ''}">
         <input type="hidden" id="boqMasterSourceVersion" value="${sourceVersionId || ''}">
+        <input type="hidden" id="boqMasterCurrency" value="${esc(money.currency)}">
+        <p class="card-subtitle">Prices are converted to the project currency <b>${esc(money.currency)}</b>${money.currency !== 'USD' && money.rate ? ` (USD × ${money.rate})` : ''}.${needsRate ? ` <b style="color:var(--danger,#b91c1c)">USD items cannot be added until the USD → ${esc(money.currency)} multiplier is set on the BOQ page.</b>` : ''}</p>
         <div class="field"><label>Search reusable items</label><input id="boqMasterSearch" oninput="WTPages.filterBoqMasterItems()" placeholder="Code, item, brand, unit"></div>
         <div id="boqMasterItems" style="max-height:54vh;overflow:auto;border:1px solid var(--border-color);border-radius:8px;padding:8px">
-          ${items.map(i => `<div class="boq-master-option" data-search="${esc([i.itemCode, i.name, i.description, i.brand?.name, i.unit?.name].filter(Boolean).join(' ').toLowerCase())}" style="padding:10px;border-bottom:1px solid var(--border-light)">
+          ${items.map(i => { const source = itemCurrency(i); const rate = boqRateFor(source, money); const converted = Number(i.unitPrice ?? 0) * (rate || 0); return `<div class="boq-master-option" data-rate="${rate ?? ''}" data-search="${esc([i.itemCode, i.name, i.description, i.brand?.name, i.unit?.name].filter(Boolean).join(' ').toLowerCase())}" style="padding:10px;border-bottom:1px solid var(--border-light)">
             <div style="display:flex;gap:10px;align-items:center;margin-bottom:8px">
-              <input type="checkbox" class="boq-master-checkbox" value="${i.id}" onchange="WTPages.toggleBoqMasterLine(this)">
-              <span style="flex:1"><strong>${esc(i.name)}</strong><small style="display:block;color:var(--text-muted)">${esc(i.itemCode)} · ${esc(i.unit?.name || 'No unit')} · ${esc(i.brand?.name || 'No brand')}</small></span>
+              <input type="checkbox" class="boq-master-checkbox" value="${i.id}" onchange="WTPages.toggleBoqMasterLine(this)" ${rate == null ? `disabled title="Priced in ${esc(source)}; it cannot be converted to ${esc(money.currency)}${source === 'USD' ? ' until the USD multiplier is set' : ''}."` : ''}>
+              <span style="flex:1"><strong>${esc(i.name)}</strong><small style="display:block;color:var(--text-muted)">${esc(i.itemCode)} · ${esc(i.unit?.name || 'No unit')} · ${esc(i.brand?.name || 'No brand')} · ${esc(source)} ${Number(i.unitPrice ?? 0).toLocaleString('en-US')}${rate != null && rate !== 1 ? ` → ${esc(boqMoney(converted, money.currency))}` : ''}${rate == null ? ' · <b style="color:var(--danger,#b91c1c)">cannot convert</b>' : ''}</small></span>
               ${i.imageUrl ? `<a href="${esc(i.imageUrl)}" target="_blank" rel="noopener">Image</a>` : ''}
             </div>
             <div class="form-grid boq-master-fields" style="display:none;grid-template-columns:repeat(auto-fit,minmax(135px,1fr))">
               <div class="field"><label>Quantity (${esc(i.unit?.name || 'Unit')})</label><input class="boq-master-qty" type="number" min="0.0001" step="0.0001" value="1" oninput="WTPages.calcBoqMasterTotal(this)"></div>
-              <div class="field"><label>Purchase Price (Item Master)</label><input class="boq-master-price" type="number" value="${Number(i.unitPrice ?? 0)}" readonly title="From Item Master"></div>
-              <div class="field"><label>Total</label><output class="boq-master-total">MVR ${Number(i.unitPrice ?? 0).toLocaleString('en-US')}</output></div>
+              <div class="field"><label>Purchase Price (${esc(source)}, Item Master)</label><input class="boq-master-price" type="number" value="${Number(i.unitPrice ?? 0)}" readonly title="From Item Master"></div>
+              <div class="field"><label>Total (${esc(money.currency)})</label><output class="boq-master-total">${esc(boqMoney(converted, money.currency))}</output></div>
               <div class="field"><label>Description (Item Master)</label><input class="boq-master-description" value="${esc(i.description || i.name)}" readonly title="From Item Master"></div>
               <div class="field"><label>CC (Cost Centre)</label><select class="boq-master-cost-center">${costCenters.map(c => `<option value="${c.id || c.Id}" ${String(c.name || c.Name).toLowerCase() === 'other' ? 'selected' : ''}>${esc(c.name || c.Name)}</option>`).join('')}</select></div>
               <div class="field"><label>Additional Consumption</label><input class="boq-master-additional-qty" type="number" min="0" step="0.0001" value="0" oninput="WTPages.calcBoqMasterTotal(this)"></div>
-              <div class="field"><label>Price for Additional Consumption</label><input class="boq-master-additional-price" type="number" min="0" step="0.01" value="0" oninput="WTPages.calcBoqMasterTotal(this)"></div>
-              <div class="field"><label>Total Amount for Additional Qty</label><output class="boq-master-additional-total">MVR 0</output></div>
-              <div class="field"><label>All Total</label><output class="boq-master-all-total">MVR ${Number(i.unitPrice ?? 0).toLocaleString('en-US')}</output></div>
+              <div class="field"><label>Price for Additional Consumption (${esc(source)})</label><input class="boq-master-additional-price" type="number" min="0" step="0.01" value="0" oninput="WTPages.calcBoqMasterTotal(this)"></div>
+              <div class="field"><label>Total Amount for Additional Qty (${esc(money.currency)})</label><output class="boq-master-additional-total">${esc(boqMoney(0, money.currency))}</output></div>
+              <div class="field"><label>All Total (${esc(money.currency)})</label><output class="boq-master-all-total">${esc(boqMoney(converted, money.currency))}</output></div>
               <div class="field"><label>Remark</label><input class="boq-master-remark" placeholder="Project-specific remark"></div>
               <div class="field"><label>Attachment (any file)</label><input class="boq-master-attachment" type="file" onchange="this.dataset.uploadedPath='';this.dataset.uploadedName=''"></div>
             </div>
-          </div>`).join('')}
+          </div>`; }).join('')}
         </div>
         <p class="card-subtitle">Item, unit, purchase price, description, image, and brand come from Item Master. Choose a CC before saving; it defaults to Other.</p>
         <div class="modalfoot" style="padding:0;margin-top:12px"><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" type="submit">Add selected items</button></div>
@@ -4074,11 +4157,13 @@ WTPages.switchProjView = function(view) {
     const price = Number(row.querySelector('.boq-master-price')?.value || 0);
     const additionalQty = Number(row.querySelector('.boq-master-additional-qty')?.value || 0);
     const additionalPrice = Number(row.querySelector('.boq-master-additional-price')?.value || 0);
-    const amount = quantity * price;
-    const additionalAmount = additionalQty * additionalPrice;
-    row.querySelector('.boq-master-total').textContent = `MVR ${amount.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
-    row.querySelector('.boq-master-additional-total').textContent = `MVR ${additionalAmount.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
-    row.querySelector('.boq-master-all-total').textContent = `MVR ${(amount + additionalAmount).toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+    const rate = Number(row.dataset.rate || 0);
+    const currency = $('#boqMasterCurrency')?.value || '';
+    const amount = quantity * price * rate;
+    const additionalAmount = additionalQty * additionalPrice * rate;
+    row.querySelector('.boq-master-total').textContent = boqMoney(amount, currency);
+    row.querySelector('.boq-master-additional-total').textContent = boqMoney(additionalAmount, currency);
+    row.querySelector('.boq-master-all-total').textContent = boqMoney(amount + additionalAmount, currency);
   }
 
   async function saveBoqFromMaster(e) {
@@ -4139,12 +4224,13 @@ WTPages.switchProjView = function(view) {
     try {
       const targetBoq = targetBoqId ? await WisetrackAPI.getBoq(targetBoqId) : null;
       const pid = Number(targetBoq?.projectId || targetBoq?.ProjectId) || await selectedProjectId();
-      const [costCenters, units] = await Promise.all([
+      const [costCenters, units, money] = await Promise.all([
         WisetrackAPI.getCostCenters(pid).catch(() => []),
-        WisetrackAPI.getUnits().catch(() => [])
+        WisetrackAPI.getUnits().catch(() => []),
+        boqCurrencyInfo(pid)
       ]);
       window.__boqCustomOptions = {
-        costCenters: costCenters || [],
+        costCenters: costCenters || [], money,
         units: [...new Set((units || []).map(u => u.name || u.Name || u.code || u.Code).filter(Boolean))]
       };
       openModal(targetBoqId ? 'Add custom items to new BOQ revision' : 'Add custom BOQ items', `
@@ -4154,6 +4240,10 @@ WTPages.switchProjView = function(view) {
           <input type="hidden" id="boqCustomSourceVersion" value="${sourceVersionId || ''}">
           <datalist id="boqCustomUnits">${window.__boqCustomOptions.units.map(unit => `<option value="${esc(unit)}">`).join('')}</datalist>
           <p class="card-subtitle">Use this for one-off items that are not in Item Master. They are saved only in this BOQ and are marked <span class="boq-tag custom">CUSTOM</span>.</p>
+          ${money.currency !== 'USD' ? `<div class="field" style="max-width:420px"><label>Purchase prices entered in *</label><select id="boqCustomCurrency" onchange="WTPages.calcBoqCustomRow()">
+            <option value="USD" ${money.rate ? 'selected' : 'disabled'}>USD → converted to ${esc(money.currency)} (× ${money.rate ? money.rate : 'multiplier not set'})</option>
+            <option value="${esc(money.currency)}" ${money.rate ? '' : 'selected'}>${esc(money.currency)} (project currency)</option>
+          </select>${money.rate ? '' : `<small class="card-subtitle">Set the USD → ${esc(money.currency)} multiplier on the BOQ page to enter prices in USD.</small>`}</div>` : ''}
           <div id="boqCustomRows" style="max-height:56vh;overflow:auto"></div>
           <button type="button" class="btn sm" onclick="WTPages.addBoqCustomRow()"><i class="fa-solid fa-plus"></i> Add another item</button>
           ${targetBoqId ? `<div class="field full" style="margin-top:12px"><label>Revision notes *</label><textarea id="boqCustomNotes" rows="2" maxlength="2000" required placeholder="Why are these items being added?"></textarea></div>` : ''}
@@ -4175,18 +4265,19 @@ WTPages.switchProjView = function(view) {
           <div class="field"><label>Unit *</label><input class="boq-custom-unit" list="boqCustomUnits" maxlength="100" required placeholder="pcs, m, kg"></div>
           <div class="field"><label>Quantity *</label><input class="boq-custom-qty" type="number" min="0.0001" step="0.0001" value="1" required oninput="WTPages.calcBoqCustomRow(this)"></div>
           <div class="field"><label>Purchase price *</label><input class="boq-custom-price" type="number" min="0" step="0.01" value="0" required oninput="WTPages.calcBoqCustomRow(this)"></div>
-          <div class="field"><label>Total</label><output class="boq-custom-total">MVR 0</output></div>
+          <div class="field"><label>Total</label><output class="boq-custom-total">—</output></div>
           <div class="field"><label>CC (Cost Centre)</label><select class="boq-custom-cost-center">${costCenters.map(c => `<option value="${c.id || c.Id}" ${String(c.name || c.Name).toLowerCase() === 'other' ? 'selected' : ''}>${esc(c.name || c.Name)}</option>`).join('')}</select></div>
           <div class="field"><label>Brand</label><input class="boq-custom-brand" maxlength="250"></div>
           <div class="field" style="grid-column:span 2"><label>Description</label><input class="boq-custom-description" placeholder="Defaults to the item name"></div>
           <div class="field"><label>Additional Consumption</label><input class="boq-custom-additional-qty" type="number" min="0" step="0.0001" value="0" oninput="WTPages.calcBoqCustomRow(this)"></div>
           <div class="field"><label>Price for Additional Consumption</label><input class="boq-custom-additional-price" type="number" min="0" step="0.01" value="0" oninput="WTPages.calcBoqCustomRow(this)"></div>
-          <div class="field"><label>All Total</label><output class="boq-custom-all-total">MVR 0</output></div>
+          <div class="field"><label>All Total</label><output class="boq-custom-all-total">—</output></div>
           <div class="field"><label>Remark</label><input class="boq-custom-remark"></div>
           <div class="field"><label>Attachment (any file)</label><input class="boq-custom-attachment" type="file" onchange="this.dataset.uploadedPath='';this.dataset.uploadedName=''"></div>
         </div>
         <div style="display:flex;justify-content:flex-end;margin-top:6px"><button type="button" class="btn sm danger" onclick="WTPages.removeBoqCustomRow(${key})"><i class="fa-solid fa-xmark"></i> Remove</button></div>
       </div>`);
+    calcBoqCustomRow(container.lastElementChild);
   }
 
   function removeBoqCustomRow(key) {
@@ -4195,15 +4286,18 @@ WTPages.switchProjView = function(view) {
     document.querySelector(`[data-custom-row="${Number(key)}"]`)?.remove();
   }
 
+  // Totals are shown in project currency; with no argument every row is recalculated (e.g. after the price currency changes).
   function calcBoqCustomRow(input) {
-    const row = input.closest('[data-custom-row]');
-    if (!row) return;
-    const value = selector => Number(row.querySelector(selector)?.value || 0);
-    const amount = value('.boq-custom-qty') * value('.boq-custom-price');
-    const additional = value('.boq-custom-additional-qty') * value('.boq-custom-additional-price');
-    const format = number => `MVR ${number.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
-    row.querySelector('.boq-custom-total').textContent = format(amount);
-    row.querySelector('.boq-custom-all-total').textContent = format(amount + additional);
+    const rows = input ? [input.closest('[data-custom-row]')].filter(Boolean) : [...document.querySelectorAll('[data-custom-row]')];
+    const money = window.__boqCustomOptions?.money || { currency: 'USD', rate: null };
+    const rate = boqRateFor($('#boqCustomCurrency')?.value || money.currency, money) || 0;
+    rows.forEach(row => {
+      const value = selector => Number(row.querySelector(selector)?.value || 0);
+      const amount = value('.boq-custom-qty') * value('.boq-custom-price') * rate;
+      const additional = value('.boq-custom-additional-qty') * value('.boq-custom-additional-price') * rate;
+      row.querySelector('.boq-custom-total').textContent = boqMoney(amount, money.currency);
+      row.querySelector('.boq-custom-all-total').textContent = boqMoney(amount + additional, money.currency);
+    });
   }
 
   async function saveBoqCustomItems(event) {
@@ -4228,6 +4322,7 @@ WTPages.switchProjView = function(view) {
           itemName: row.querySelector('.boq-custom-name').value.trim(),
           unit: row.querySelector('.boq-custom-unit').value.trim(),
           brand: row.querySelector('.boq-custom-brand').value.trim() || null,
+          priceCurrency: $('#boqCustomCurrency')?.value || null,
           costCenterId: Number(row.querySelector('.boq-custom-cost-center')?.value) || null,
           quantity: Number(row.querySelector('.boq-custom-qty').value),
           unitPrice: Number(row.querySelector('.boq-custom-price').value || 0),
@@ -4283,6 +4378,7 @@ WTPages.switchProjView = function(view) {
   async function boqImport(targetBoqId = null, sourceVersionId = null) {
     const target = targetBoqId ? await WisetrackAPI.getBoq(targetBoqId) : null;
     const pid = Number(target?.projectId || target?.ProjectId) || await selectedProjectId();
+    const money = await boqCurrencyInfo(pid);
     boqImportHeaders = [];
     boqImportMappings = {};
     boqImportAutoMapped = new Set();
@@ -4294,6 +4390,10 @@ WTPages.switchProjView = function(view) {
         <input type="hidden" id="boqTargetId" value="${targetBoqId || ''}">
         <input type="hidden" id="boqSourceVersionId" value="${sourceVersionId || ''}">
         <div class="field"><label>Title *</label><input id="boqTitle" value="${esc(target?.title || target?.Title || 'Imported BOQ')}" required></div>
+        ${money.currency !== 'USD' ? `<div class="field"><label>Prices in the file are in *</label><select id="boqPriceCurrency">
+          <option value="USD" ${money.rate ? 'selected' : 'disabled'}>USD → converted to ${esc(money.currency)} (× ${money.rate ? money.rate : 'multiplier not set'})</option>
+          <option value="${esc(money.currency)}" ${money.rate ? '' : 'selected'}>${esc(money.currency)} (project currency)</option>
+        </select></div>` : ''}
         <div class="field"><label>Excel / CSV / TSV from 3rd party (flexible column names)</label>
           <input type="file" id="boqFile" accept=".xlsx,.csv,.txt,.tsv" onchange="WTPages.previewBoqImportFile(this)">
           <button type="button" class="btn sm" style="margin-top:8px" onclick="WTPages.downloadBoqImportTemplate()"><i class="fa-solid fa-download"></i> Download standard CSV template</button>
@@ -4418,6 +4518,7 @@ WTPages.switchProjView = function(view) {
         form.append('commit', String(commit));
         form.append('file', file);
         form.append('columnMapping', JSON.stringify(boqImportMappings));
+        if ($('#boqPriceCurrency')?.value) form.append('priceCurrency', $('#boqPriceCurrency').value);
         result = await WisetrackAPI.importBoqFile(form);
       } else {
         let text = ($('#boqJson').value || '').trim();
@@ -4445,6 +4546,7 @@ WTPages.switchProjView = function(view) {
           boqId: Number($('#boqTargetId')?.value) || null,
           sourceVersionId: Number($('#boqSourceVersionId')?.value) || null,
           title: $('#boqTitle').value.trim(),
+          priceCurrency: $('#boqPriceCurrency')?.value || null,
           commit,
           lines
         });
@@ -4513,6 +4615,7 @@ WTPages.switchProjView = function(view) {
       const b = await WisetrackAPI.getBoq(id);
       const projectId = Number(b.projectId || b.ProjectId);
       const boqCostCenters = await WisetrackAPI.getCostCenters(projectId).catch(() => []);
+      const { currency: cur } = await boqCurrencyInfo(projectId);
       const boqCostCenterNames = new Map(boqCostCenters.map(center => [Number(center.id || center.Id), center.name || center.Name]));
       const canCreate = !wtCan || wtCan('BOQ', 'edit', projectId);
       const canUpdate = !wtCan || wtCan('BOQ', 'update', projectId);
@@ -4548,7 +4651,7 @@ WTPages.switchProjView = function(view) {
         ${canEditRevision ? `<h3 style="margin:18px 0 8px">Revision from ${esc(latestLabel)} (Editable)</h3>` : ''}
         ${canEditRevision || canEditCostCenter ? `<div style="display:flex;justify-content:flex-end;margin:8px 0"><button class="btn primary" onclick="WTPages.saveBoqRevisionItems(${id},${sourceVersionIdForSave},${canEditRevision})">Save all changes</button></div>` : ''}
         <div class="table-wrap"><table class="table" id="boqRevisionItemsTable">
-          <thead><tr><th>#</th><th>Item</th><th>CC</th><th>Unit</th><th>Purchase Price</th><th>Quantity</th><th>Description</th><th>Image</th><th>Total</th><th>Brand</th><th>Remark</th><th>Attachment</th><th>Additional Consumption</th><th>Price for Additional Consumption</th><th>Total Amount for Additional Qty</th><th>All Total</th><th>Action</th></tr></thead>
+          <thead><tr><th>#</th><th>Item</th><th>CC</th><th>Unit</th><th>Purchase Price (${esc(cur)})</th><th>Quantity</th><th>Description</th><th>Image</th><th>Total (${esc(cur)})</th><th>Brand</th><th>Remark</th><th>Attachment</th><th>Additional Consumption</th><th>Price for Additional Consumption (${esc(cur)})</th><th>Total Amount for Additional Qty (${esc(cur)})</th><th>All Total (${esc(cur)})</th><th>Action</th></tr></thead>
           <tbody>
             ${items.length ? items.map((it, index) => `
               <tr class="${newLineNos.has(Number(it.lineNo ?? it.LineNo)) ? 'boq-row-new' : ''}" data-item-id="${it.id || it.Id}" data-line-no="${it.lineNo ?? it.LineNo ?? ''}" data-unit-price="${it.unitPrice ?? it.UnitPrice ?? 0}" data-quantity="${it.quantity ?? it.Quantity ?? 0}" data-description="${esc(it.description ?? it.Description ?? '')}">
@@ -4556,7 +4659,7 @@ WTPages.switchProjView = function(view) {
                 <td>${esc(it.itemName || it.ItemName || it.itemCode || it.ItemCode || it.item?.name || it.Item?.name || '—')}${boqItemTags(it, newLineNos)}</td>
                 <td>${canEditCostCenter ? `<select id="boqCostCenter-${it.id || it.Id}">${boqCostCenters.map(cc => `<option value="${cc.id || cc.Id}" ${Number(cc.id || cc.Id) === Number(it.costCenterId || it.CostCenterId) ? 'selected' : ''}>${esc(cc.name || cc.Name)}</option>`).join('')}</select>` : esc(it.costCenterName || it.CostCenterName || boqCostCenterNames.get(Number(it.costCenterId || it.CostCenterId)) || 'Other')}</td>
                 <td>${esc(it.unit || it.Unit || it.item?.unit?.name || it.Item?.unit?.name || '—')}</td>
-                <td>MVR ${Number(it.unitPrice ?? it.UnitPrice ?? 0).toLocaleString('en-US')}</td>
+                <td>${boqPriceCell(it, cur)}</td>
                 <td>${Number(it.quantity ?? it.Quantity ?? 0).toLocaleString('en-US')}</td>
                 <td>${esc(it.description || it.Description || it.itemName || "-")}</td>
                 <td>${(it.imageUrl || it.ImageUrl || it.item?.imageUrl || it.Item?.imageUrl) ? `<a href="${esc(it.imageUrl || it.ImageUrl || it.item?.imageUrl || it.Item?.imageUrl)}" target="_blank" rel="noopener">View</a>` : '—'}</td>
@@ -4660,6 +4763,7 @@ WTPages.switchProjView = function(view) {
       const items = sortBoqItems(version.items || version.Items || []);
       const costCenters = await WisetrackAPI.getCostCenters(boq.projectId || boq.ProjectId).catch(() => []);
       const costCenterNames = new Map((costCenters || []).map(cc => [Number(cc.id || cc.Id), cc.name || cc.Name || '']));
+      const { currency: cur } = await boqCurrencyInfo(Number(boq.projectId || boq.ProjectId));
       const label = boqVersionLabel(version, versions);
       const newLineNos = boqNewLineNos(version, versions);
       const rows = items.map((item, index) => {
@@ -4676,7 +4780,7 @@ WTPages.switchProjView = function(view) {
           <td>${esc(item.itemName || item.ItemName || item.itemCode || item.ItemCode || item.description || item.Description || '—')}${boqItemTags(item, newLineNos)}</td>
           <td>${esc(item.costCenterName || item.CostCenterName || costCenterNames.get(Number(item.costCenterId || item.CostCenterId)) || 'Other')}</td>
           <td>${esc(item.unit || item.Unit || item.item?.unit?.name || item.Item?.Unit?.Name || '—')}</td>
-          <td>${Number(item.unitPrice ?? item.UnitPrice ?? 0).toLocaleString('en-US')}</td>
+          <td>${boqPriceCell(item, cur)}</td>
           <td>${Number(item.quantity ?? item.Quantity ?? 0).toLocaleString('en-US')}</td>
           <td>${esc(item.description || item.Description || item.itemName || '—')}</td>
           <td>${imageUrl ? `<a href="${esc(imageUrl)}" target="_blank" rel="noopener">View</a>` : '—'}</td>
@@ -4699,7 +4803,7 @@ WTPages.switchProjView = function(view) {
           <span>${esc(version.remarks || version.Remarks || '')}</span>
         </div>
         ${BOQ_LEGEND_HTML}
-        <div class="table-wrap boq-version-table-wrap"><table class="table"><thead><tr><th>#</th><th>Item</th><th>CC</th><th>Unit</th><th>Purchase Price</th><th>Quantity</th><th>Description</th><th>Image</th><th>Total</th><th>Brand</th><th>Remark</th><th>Attachment</th><th>Additional Consumption</th><th>Price for Additional Consumption</th><th>Total Amount for Additional Qty</th><th>All Total</th><th>Action</th></tr></thead>
+        <div class="table-wrap boq-version-table-wrap"><table class="table"><thead><tr><th>#</th><th>Item</th><th>CC</th><th>Unit</th><th>Purchase Price (${esc(cur)})</th><th>Quantity</th><th>Description</th><th>Image</th><th>Total (${esc(cur)})</th><th>Brand</th><th>Remark</th><th>Attachment</th><th>Additional Consumption</th><th>Price for Additional Consumption (${esc(cur)})</th><th>Total Amount for Additional Qty (${esc(cur)})</th><th>All Total (${esc(cur)})</th><th>Action</th></tr></thead>
           <tbody>${rows || '<tr><td colspan="17">No items in this version.</td></tr>'}</tbody></table></div>`);
       document.getElementById('modal')?.classList.add('boq-fullscreen');
       if (typeof initAllTables === 'function') setTimeout(() => initAllTables(), 50);
@@ -4862,9 +4966,9 @@ WTPages.switchProjView = function(view) {
       + (kind === 'daily' ? `<div id="dailyVisualCharts" style="margin-bottom:16px;"></div>` : '')
       + (kind === 'daily' ? `<div class="card" style="margin-bottom:16px"><h3 class="card-title">Daily progress report</h3><div id="dailyReportContent">Loading report...</div></div>` : '')
       + tableWrap(kind === 'milestones'
-        ? ['ID', 'Milestone & Project', 'Schedule', 'Status', 'Progress', 'Actions']
+        ? ['ID', 'Milestone & Project', 'Tasks (mapped)', 'Schedule', 'Status', 'Progress', 'Actions']
         : kind === 'planning'
-        ? ['ID', 'Task', 'Sub-task', 'Nested sub-task', 'Further nested tasks', 'Assigned To', 'Start Date', 'End Date', 'Status', 'Progress', 'Issues', 'Dependency', 'Actions']
+        ? ['ID', 'Task', 'Milestone', 'Sub-task', 'Nested sub-task', 'Further nested tasks', 'Assigned To', 'Start Date', 'End Date', 'Status', 'Progress', 'Issues', 'Dependency', 'Actions']
         : ['ID', 'Task', 'Sub-task', 'Nested sub-task', 'Further nested tasks', 'Status', 'Progress', 'Actions'], 'tasksBody')
       + `<div class="card" id="excBox" style="display:none;margin-top:16px;"><h3 class="card-title">⚠️ Automatic Task Alerts</h3><small class="card-subtitle">Generated for overdue tasks or tasks without a progress update for 7 days. Update or complete the task to clear an alert.</small><div id="excList">Loading...</div></div>`;
 
@@ -4883,13 +4987,13 @@ WTPages.switchProjView = function(view) {
       };
     }
     
-    const nestCols = kind === 'planning' ? 13 : 8;
+    const nestCols = kind === 'planning' ? 14 : 8;
     if (kind === 'planning') {
       el.querySelector('#tasksBody')?.closest('.table-wrap')?.classList.add('planning-table-wrap');
       el.querySelector('#tasksBody')?.closest('table')?.classList.add('planning-table');
     }
     if (!pid && kind !== 'daily') {
-      $('#tasksBody').innerHTML = emptyRow(kind === 'milestones' ? 6 : nestCols, 'No project available. Create / open a project first.');
+      $('#tasksBody').innerHTML = emptyRow(kind === 'milestones' ? 7 : nestCols, 'No project available. Create / open a project first.');
       $('#excList').innerHTML = '<p style="color:var(--text-muted);font-size:12.5px;">Select a project to view exceptions.</p>';
       return;
     }
@@ -4921,11 +5025,11 @@ WTPages.switchProjView = function(view) {
           tasksByMilestone.get(key).push(task);
         });
         const unmappedTasks = milestoneTasks.filter(task => !(task.milestoneId ?? task.MilestoneId)).length;
+        if (typeof wtApplyTaskDisplayCodes === 'function') wtApplyTaskDisplayCodes(milestoneTasks.slice().sort((a, b) => Number(a.id ?? a.Id) - Number(b.id ?? b.Id)));
         const mappedTasksHtml = (milestone) => {
-          const rows = tasksByMilestone.get(Number(milestone.id)) || [];
-          if (!rows.length) return '<small style="display:block;color:#b45309;margin-top:4px">No tasks mapped yet</small>';
-          return `<details style="margin-top:4px"><summary style="cursor:pointer;font-size:12px;color:var(--text-muted)">${rows.length} task${rows.length === 1 ? '' : 's'} mapped</summary>
-            <ul style="margin:4px 0 0 16px;padding:0;font-size:12px">${rows.map(task => `<li>${esc(task.title || task.Title || `Task ${task.id}`)} · ${progressOf(task)}% · ${esc(String(task.status || task.Status || '').replace(/([a-z])([A-Z])/g, '$1 $2'))}</li>`).join('')}</ul></details>`;
+          const rows = (tasksByMilestone.get(Number(milestone.id)) || []).slice().sort((a, b) => Number(a.id ?? a.Id) - Number(b.id ?? b.Id));
+          if (!rows.length) return '<span class="task-milestone-missing"><i class="fa-solid fa-triangle-exclamation"></i> No tasks mapped</span>';
+          return `<ul class="milestone-task-list">${rows.map(task => `<li>${esc(task.title || task.Title || `Task ${task.id}`)} <small>${esc(typeof wtTaskCode === 'function' ? wtTaskCode(task) : '')} · ${progressOf(task)}% · ${esc(String(task.status || task.Status || '').replace(/([a-z])([A-Z])/g, '$1 $2'))}</small></li>`).join('')}</ul>`;
         };
         const milestoneFilesById = new Map(await Promise.all(ms.map(async milestone => [
           Number(milestone.id), await WisetrackAPI.getMilestoneFiles(milestone.id).catch(() => [])
@@ -4940,7 +5044,8 @@ WTPages.switchProjView = function(view) {
           return `
           <tr>
             <td>${m.id}</td>
-            <td><strong>${esc(m.name || m.title)}</strong><small style="display:block;color:var(--text-muted)">${esc(nameOf(m._projectId || pid))} · Owner: ${esc(milestoneOwner(m.ownerId || m.OwnerId))}</small><small style="display:block;color:var(--text-muted)">${esc(withoutProjectCode(m.description || '', (projects.find(p => Number(p.id) === Number(m._projectId || pid)) || {}).code))}</small>${dependency ? `<small style="display:block;color:var(--text-muted)">Depends on: ${esc(dependency.name)}</small>` : ''}${(m.completionEvidence || m.CompletionEvidence) ? `<small style="display:block;color:var(--text-muted)">Evidence: ${esc(m.completionEvidence || m.CompletionEvidence)}</small>` : ''}${(milestoneFilesById.get(Number(m.id)) || []).map(file => `<button class="btn sm" style="margin-top:4px" onclick="WTPages.downloadTaskEvidence(${Number(file.id)})"><i class="fa-solid fa-paperclip"></i> ${esc(file.fileName || 'Evidence')}</button>`).join(' ')}${mappedTasksHtml(m)}</td>
+            <td><strong>${esc(m.name || m.title)}</strong><small style="display:block;color:var(--text-muted)">${esc(nameOf(m._projectId || pid))} · Owner: ${esc(milestoneOwner(m.ownerId || m.OwnerId))}</small><small style="display:block;color:var(--text-muted)">${esc(withoutProjectCode(m.description || '', (projects.find(p => Number(p.id) === Number(m._projectId || pid)) || {}).code))}</small>${dependency ? `<small style="display:block;color:var(--text-muted)">Depends on: ${esc(dependency.name)}</small>` : ''}${(m.completionEvidence || m.CompletionEvidence) ? `<small style="display:block;color:var(--text-muted)">Evidence: ${esc(m.completionEvidence || m.CompletionEvidence)}</small>` : ''}${(milestoneFilesById.get(Number(m.id)) || []).map(file => `<button class="btn sm" style="margin-top:4px" onclick="WTPages.downloadTaskEvidence(${Number(file.id)})"><i class="fa-solid fa-paperclip"></i> ${esc(file.fileName || 'Evidence')}</button>`).join(' ')}</td>
+            <td>${mappedTasksHtml(m)}</td>
             <td>${esc(m.startDate || '—')} → ${esc(m.dueDate || '—')}</td>
             <td>${esc(m.status || '—')}</td>
           <td>${pct}%</td><td class="table-actions">${taskRowActionMenu(`
@@ -4948,7 +5053,7 @@ WTPages.switchProjView = function(view) {
             ${wtCan && wtCan('Tasks', 'delete', Number(pid)) ? `<button class="btn sm danger" title="Delete milestone" aria-label="Delete milestone" onclick="WTPages.deleteMilestone(${m.id}, '${esc(m.name || m.title)}')"><i class="fa-solid fa-trash"></i></button>` : ''}
           `)}</td>
           </tr>`;
-        }).join('') : emptyRow(6, `No milestones for ${selectedLabel}.`);
+        }).join('') : emptyRow(7, `No milestones for ${selectedLabel}.`);
         if (ms.length && unmappedTasks) $('#tasksBody').closest('.table-wrap')?.insertAdjacentHTML('beforebegin', `<p class="card-subtitle" style="color:#b45309;margin:0 0 8px"><i class="fa-solid fa-triangle-exclamation"></i> ${unmappedTasks} task${unmappedTasks === 1 ? ' is' : 's are'} not mapped to any milestone. Edit ${unmappedTasks === 1 ? 'it' : 'them'} on the Tasks &amp; Planning page to select a milestone.</p>`);
       } else {
         const batches = await Promise.all(scopeIds.map(id => WisetrackAPI.getTasks(id)));
@@ -4964,11 +5069,13 @@ WTPages.switchProjView = function(view) {
           kind === 'planning' ? WisetrackAPI.getMilestones(Number(pid)).catch(() => []) : Promise.resolve([])
         ]);
         const milestoneNameById = new Map((projectMilestones || []).map(m => [Number(m.id ?? m.Id), m.name || m.Name || `Milestone ${m.id ?? m.Id}`]));
-        const milestoneLine = (task) => {
+        // Milestone column (planning table). Sub-task rows inherit the main task's milestone.
+        const milestoneCell = (task, inherited = false) => {
           if (kind !== 'planning') return '';
           const name = milestoneNameById.get(Number(task.milestoneId ?? task.MilestoneId));
-          if (name) return `<small style="display:block;color:var(--text-muted);"><i class="fa-solid fa-flag"></i> Milestone: ${esc(name)}</small>`;
-          return milestoneNameById.size ? '<small style="display:block;color:#b45309;"><i class="fa-solid fa-triangle-exclamation"></i> Not mapped to a milestone</small>' : '';
+          if (inherited) return `<td class="task-milestone-cell">${name ? `<span style="color:var(--text-muted)">${esc(name)}</span>` : dash}</td>`;
+          if (name) return `<td class="task-milestone-cell"><i class="fa-solid fa-flag"></i>${esc(name)}</td>`;
+          return `<td class="task-milestone-cell">${milestoneNameById.size ? '<span class="task-milestone-missing"><i class="fa-solid fa-triangle-exclamation"></i> Not mapped</span>' : dash}</td>`;
         };
         const openIssueCount = (projectIssues || []).filter(issue => !/closed|resolved/i.test(String(issue.status || issue.Status || ''))).length;
         if (typeof wtApplyTaskDisplayCodes === 'function') wtApplyTaskDisplayCodes(tasks);
@@ -5056,7 +5163,6 @@ WTPages.switchProjView = function(view) {
               <td><code>${esc(typeof wtTaskCode === 'function' ? wtTaskCode(t) : (t.displayCode || 'Task-' + t.id))}</code></td>
               <td class="nest-col depth-task is-filled">
                 <strong>${esc(t.title || t.name)}</strong>
-                ${milestoneLine(t)}
                 ${kind !== 'planning' ? `<small style="display:block;color:var(--text-muted);">${esc(nameOf(t._projectId || pid))} · ${esc(withoutProjectCode(t.description || 'General Package Task', (kind === 'daily' ? dailyProjects : projects).find(p => Number(p.id) === Number(t._projectId || pid))?.code))}</small>
                 <small style="display:block;color:var(--text-muted);">Owner: ${esc(owner)}${ownerLabel ? ' · ' + esc(ownerLabel) : ''}</small>
                 <small style="display:block;color:var(--text-muted);">${esc(t.startDate || t.StartDate || 'No start date')} → ${esc(t.dueDate || t.DueDate || 'No due date')}</small>
@@ -5065,6 +5171,7 @@ WTPages.switchProjView = function(view) {
                 <span id="taskFiles-${Number(t.id)}"></span>
                 ${kind === 'planning' ? '' : wtDepLineHtml(t)}
               </td>
+              ${milestoneCell(t)}
               ${nestCells(0, dash)}
               ${planningInfoCells(t)}
               <td><span class="badge ${wtRowBlocked(t) ? 'amber' : statusBadge(t.status, pct)}">${wtRowBlocked(t) ? 'Waiting' : esc(formatStatus(t.status))}</span></td>
@@ -5088,6 +5195,7 @@ WTPages.switchProjView = function(view) {
               <tr class="subtask-row nest-depth-${depth}" id="subtask-row-${Number(s.id)}">
                 <td><code>${code}</code></td>
                 <td class="nest-col depth-task">${dash}</td>
+                ${milestoneCell(t, true)}
                 ${nestCells(depth, nestTitle(s, depth) + (kind === 'planning' ? '' : wtDepLineHtml(s)))}
                 ${planningInfoCells({ ...s, _projectId: t._projectId }, true)}
                 <td><span class="badge ${wtRowBlocked(s) ? 'amber' : statusBadge(s.status, spct)}">${wtRowBlocked(s) ? 'Waiting' : esc(formatStatus(s.status))}</span></td>
@@ -5131,7 +5239,7 @@ WTPages.switchProjView = function(view) {
       if (typeof initAllTables === 'function') setTimeout(() => initAllTables(), 150);
       if (kind === 'daily') await loadDailyTaskReport();
     } catch (e) {
-      $('#tasksBody').innerHTML = errRow(kind === 'milestones' ? 6 : nestCols, e);
+      $('#tasksBody').innerHTML = errRow(kind === 'milestones' ? 7 : nestCols, e);
       $('#excList').innerHTML = `<p style="color:#dc2626">${esc(e.message)}</p>`;
       showToast(e.message, 'danger');
     }
@@ -6030,7 +6138,7 @@ WTPages.switchProjView = function(view) {
         consumed: Number(m.consumedQuantity ?? m.ConsumedQuantity ?? 0), remarks: m.remarks || m.Remarks || ''
       }));
       window.__taskMaterials = {
-        taskId: Number(taskId), projectId, rows,
+        taskId: Number(taskId), projectId, rows, currency: String(data.currency || data.Currency || 'USD').toUpperCase(),
         canPlan: !!(data.canPlan ?? data.CanPlan),
         canRecord: !!(data.canRecordConsumption ?? data.CanRecordConsumption),
         options: (options || []).map(o => ({
@@ -6085,7 +6193,7 @@ WTPages.switchProjView = function(view) {
         <td class="${overAllocated ? 'task-material-over' : ''}" title="${overAllocated ? 'Total planned across tasks exceeds the BOQ quantity' : ''}">${state.canPlan ? `<input type="number" min="0.0001" step="0.0001" value="${row.planned}" onchange="WTPages.setTaskMaterialField(${index}, 'planned', this.value)">` : fmt(row.planned)}${overAllocated ? ' <i class="fa-solid fa-triangle-exclamation"></i>' : ''}</td>
         <td>${state.canRecord ? `<input type="number" min="0" step="0.0001" value="${row.consumed}" onchange="WTPages.setTaskMaterialField(${index}, 'consumed', this.value)">` : fmt(row.consumed)}</td>
         <td class="${balance < 0 ? 'task-material-over' : ''}">${fmt(balance)}</td>
-        <td>MVR ${(row.consumed * row.unitPrice).toLocaleString('en-US', { maximumFractionDigits: 2 })}</td>
+        <td>${esc(boqMoney(row.consumed * row.unitPrice, state.currency))}</td>
         <td>${state.canRecord ? `<input value="${esc(row.remarks)}" maxlength="1000" style="width:160px" oninput="WTPages.setTaskMaterialField(${index}, 'remarks', this.value)">` : esc(row.remarks || '—')}</td>
         <td>${state.canPlan ? `<button class="btn sm danger" type="button" title="Remove material" aria-label="Remove material" onclick="WTPages.removeTaskMaterial(${index})"><i class="fa-solid fa-xmark"></i></button>` : ''}</td>
       </tr>`;
@@ -7732,6 +7840,8 @@ WTPages.switchProjView = function(view) {
       const boqs = batches.flatMap(pair => pair[0] || []);
       const inventory = batches.flatMap(pair => pair[1] || []);
       const inventoryFiles = batches.flatMap(pair => pair[2] || []);
+      const { currency } = await boqCurrencyInfo(pid);
+      window.__inventoryRows = [];
       const lines = boqs.flatMap(boq => {
         const versions = boq.versions || boq.Versions || [];
         const latest = versions.slice().sort((a, b) => Number(b.versionNo || b.VersionNo || 0) - Number(a.versionNo || a.VersionNo || 0))[0];
@@ -7748,8 +7858,11 @@ WTPages.switchProjView = function(view) {
           String(i.description || i.Description || '').trim().toLowerCase() === desc.trim().toLowerCase());
         const baselineQty = Number(line.quantity ?? line.Quantity ?? 0);
         const orderQty = Number((records[0] && (records[0].orderQuantity ?? records[0].OrderQuantity)) ?? baselineQty);
+        // Used / remaining stay blank until the user records them with "Record remaining".
+        const recorded = records.length > 0;
         const remaining = records.reduce((sum, i) => sum + Number(i.quantity ?? i.Quantity ?? 0), 0);
-        const used = Math.max(0, orderQty - remaining);
+        const used = recorded ? Math.max(0, orderQty - remaining) : null;
+        const itemName = line.itemName || line.ItemName || line.item?.name || line.Item?.Name || desc || '';
         const price = line.unitPrice ?? line.UnitPrice;
         const baselineAmount = line.amount ?? line.Amount ?? baselineQty * Number(price || 0);
         const amount = Number((records[0] && (records[0].totalAmount ?? records[0].TotalAmount)) ?? baselineAmount);
@@ -7759,15 +7872,20 @@ WTPages.switchProjView = function(view) {
         const cell = value => '<td>' + value + '</td>';
         return '<tr>' +
           cell(esc(line._title) + ' v' + esc(line._version)) +
-          cell(esc(line.itemName || line.ItemName || line.item?.name || line.Item?.Name || '—')) +
+          cell(esc(itemName || '—')) +
           cell(esc(line.unit || line.Unit || '—')) +
-          cell(formatBudgetValue(price, 'MVR')) + cell(orderQty) + cell(esc(desc || '—')) +
+          cell(esc(boqMoney(price, currency))) + cell(orderQty) + cell(esc(desc || '—')) +
           cell(image ? '<a href="' + esc(image) + '" target="_blank" rel="noopener">View</a>' : '—') +
-          cell(formatBudgetValue(amount, 'MVR')) + cell(esc(line.brand || line.Brand || '—')) +
-          cell(used) + cell('<strong>' + remaining + '</strong>') +
+          cell(esc(boqMoney(amount, currency))) + cell(esc(line.brand || line.Brand || '—')) +
+          cell(recorded ? used : '—') + cell(recorded ? '<strong>' + remaining + '</strong>' : '—') +
           cell(esc((records[0] && (records[0].remarks || records[0].Remarks)) || line.remarks || line.Remarks || '—')) +
           cell(attachment && attachmentFile ? '<button class="btn sm" onclick="WTPages.viewInventoryAttachment(' + Number(attachmentFile.id || attachmentFile.Id) + ')">' + esc((records[0] && (records[0].attachmentName || records[0].AttachmentName)) || line.attachmentName || line.AttachmentName || 'View attachment') + '</button>' : attachment ? esc((records[0] && (records[0].attachmentName || records[0].AttachmentName)) || line.attachmentName || line.AttachmentName || 'Attachment saved') : '—') +
-          cell((records.length ? canUpdateInventory : canCreateInventory) ? '<button class="btn sm" onclick=\'WTPages.openInventoryModal(' + JSON.stringify(itemId || null) + ',' + JSON.stringify(desc) + ',' + JSON.stringify((records[0] && (records[0].id || records[0].Id)) || null) + ',' + JSON.stringify((records[0] && (records[0].quantity ?? records[0].Quantity)) ?? '') + ',' + JSON.stringify((records[0] && (records[0].remarks || records[0].Remarks)) || '') + ',' + JSON.stringify(attachment || '') + ',' + JSON.stringify((records[0] && (records[0].attachmentName || records[0].AttachmentName)) || '') + ',' + JSON.stringify(orderQty) + ',' + JSON.stringify(amount) + ',' + JSON.stringify(used) + ')\'>' + (records.length ? 'Edit' : 'Record remaining') + '</button>' : '—') +
+          cell((records.length ? canUpdateInventory : canCreateInventory) ? (() => {
+            const rowIndex = window.__inventoryRows.push([itemId || null, desc, (records[0] && (records[0].id || records[0].Id)) || null,
+              (records[0] && (records[0].quantity ?? records[0].Quantity)) ?? '', (records[0] && (records[0].remarks || records[0].Remarks)) || '',
+              attachment || '', (records[0] && (records[0].attachmentName || records[0].AttachmentName)) || '', orderQty, amount, recorded ? used : '', itemName]) - 1;
+            return '<button class="btn sm" onclick="WTPages.openInventoryRow(' + rowIndex + ')">' + (records.length ? 'Edit' : 'Record remaining') + '</button>';
+          })() : '—') +
           '</tr>';
       }).join('') : emptyRow(14, boqs.length ? 'No BOQ versions found for this project.' : 'No BOQ version items found.');
     } catch (e) { $('#invBody').innerHTML = errRow(14, e); }
@@ -7791,7 +7909,12 @@ WTPages.switchProjView = function(view) {
         </div>`;
   }
 
-  async function openInventoryModal(itemId = null, description = '', inventoryId = null, quantity = '', remarks = '', attachmentPath = '', attachmentName = '', orderQuantity = '', totalAmount = '', usedQuantity = 0) {
+  function openInventoryRow(index) {
+    const args = window.__inventoryRows?.[Number(index)];
+    if (args) openInventoryModal(...args);
+  }
+
+  async function openInventoryModal(itemId = null, description = '', inventoryId = null, quantity = '', remarks = '', attachmentPath = '', attachmentName = '', orderQuantity = '', totalAmount = '', usedQuantity = '', itemName = '') {
     const pid = await selectedProjectId();
     if (typeof wtCan === 'function' && !wtCan('Inventory', inventoryId ? 'update' : 'edit', Number(pid))) { showToast('You do not have permission for this action.', 'danger'); return; }
     const scopeIds = await projectScopeIds(pid).catch(() => [Number(pid)]);
@@ -7806,12 +7929,14 @@ WTPages.switchProjView = function(view) {
       (version.items || version.Items || []).forEach(line => {
         const id = line.itemId ?? line.ItemId;
         const name = line.itemName || line.ItemName || line.item?.name || line.Item?.Name || line.description || line.Description;
-        if (id && name && !itemChoices.has(String(id))) itemChoices.set(String(id), { id, name, description: line.description || line.Description || name });
+        // BOQ lines that are not in Item Master (imported / custom) have no item id; key them by name so they can be chosen too.
+        const key = id ? String(id) : name ? `name:${String(name).trim().toLowerCase()}` : '';
+        if (key && name && !itemChoices.has(key)) itemChoices.set(key, { id: id || '', key, name, description: line.description || line.Description || name });
       })
       );
     });
-    const itemOptions = [...itemChoices.values()].map(item => `<option value="${esc(item.id)}" data-description="${esc(item.description)}">${esc(item.name)}</option>`).join('');
-    const modalTitle = inventoryId ? 'Update Inventory' : itemId ? 'Record Remaining' : 'Add Inventory';
+    const itemOptions = [...itemChoices.values()].map(item => `<option value="${esc(item.key)}" data-item-id="${esc(item.id)}" data-description="${esc(item.description)}">${esc(item.name)}</option>`).join('');
+    const modalTitle = inventoryId ? 'Update Inventory' : (itemId || itemName || description) ? 'Record Remaining' : 'Add Inventory';
     openModal(modalTitle, `
       <form onsubmit="WTPages.saveInventory(event)">
         <input type="hidden" id="invProj" value="${pid}">
@@ -7824,7 +7949,7 @@ WTPages.switchProjView = function(view) {
         <div class="form-grid">
           <div class="field full" style="position:relative"><label>Item Name *</label><input id="invItemSearch" type="text" autocomplete="off" placeholder="Search or select an item" readonly><select id="invItemSelect" style="display:none"><option value="">-- Select item --</option>${itemOptions}</select><div id="invItemDropdown" style="display:none;position:absolute;z-index:20;top:100%;left:0;right:0;max-height:220px;overflow-y:auto;background:var(--surface,#fff);border:1px solid var(--border,#d1d5db);border-radius:8px;box-shadow:0 8px 20px rgba(0,0,0,.14)"></div></div>
           <div class="field"><label>Ordered QTY *</label><input id="invOrderQty" type="number" min="0" step="0.01" value="${orderQuantity}" readonly required></div>
-          <div class="field"><label>Used QTY *</label><input id="invUsedQty" type="number" min="0" step="0.01" value="${usedQuantity ?? 0}" required></div>
+          <div class="field"><label>Used QTY *</label><input id="invUsedQty" type="number" min="0" step="0.01" value="${usedQuantity ?? ''}" placeholder="Enter the quantity used" required></div>
           <div class="field"><label>Total Amount *</label><input id="invTotalAmount" type="number" min="0" step="0.01" value="${totalAmount}" readonly required></div>
           <div class="field"><label>Remark / Action</label><input id="invAct" value="${esc(remarks)}" placeholder="Transfer / Store"></div>
           <div class="field full"><label>Attachment</label><input id="invAttachment" type="file"><small id="invCurrentAttachment">${attachmentName ? `Current file: ${esc(attachmentName)}${currentAttachmentFile ? ` — <button type="button" class="btn sm" onclick="WTPages.viewInventoryAttachment(${Number(currentAttachmentFile.id || currentAttachmentFile.Id)})">View</button>` : ''}` : 'Optional file'}</small></div>
@@ -7839,6 +7964,10 @@ WTPages.switchProjView = function(view) {
     if (selectedItem?.value) {
       itemSearch.value = selectedItem.textContent;
       $('#invName').value = selectedItem.dataset.description || selectedItem.textContent;
+    } else if (itemName || description) {
+      // BOQ line without an Item Master id: show its name as it appears in the BOQ.
+      itemSearch.value = itemName || description;
+      $('#invName').value = description || itemName;
     }
     const renderItemDropdown = (query = itemSearch.value) => {
       const search = query.trim().toLowerCase();
@@ -7865,7 +7994,7 @@ WTPages.switchProjView = function(view) {
       if (!optionButton) return;
       itemSelect.value = optionButton.dataset.itemId;
       const selected = itemSelect.selectedOptions[0];
-      $('#invItemId').value = selected.value;
+      $('#invItemId').value = selected.dataset.itemId || '';
       $('#invName').value = selected.dataset.description || selected.textContent;
       itemSearch.value = selected.textContent;
       itemDropdown.style.display = 'none';
@@ -7885,8 +8014,11 @@ WTPages.switchProjView = function(view) {
       let attachmentName = $('#invAttachmentName').value;
       const file = $('#invAttachment').files[0];
       const orderQuantity = Number($('#invOrderQty').value);
-      const usedQuantity = Number($('#invUsedQty').value);
-      if (!Number($('#invItemId').value)) { showToast('Select an item from the dropdown.', 'danger'); return; }
+      const usedText = $('#invUsedQty').value.trim();
+      const usedQuantity = Number(usedText);
+      if (!$('#invName').value.trim()) { showToast('Select an item from the dropdown.', 'danger'); return; }
+      if (usedText === '' || !Number.isFinite(usedQuantity) || usedQuantity < 0) { showToast('Enter the used quantity (0 or more).', 'danger'); return; }
+      if (usedQuantity > orderQuantity) { showToast(`Used quantity cannot be more than the ordered quantity (${orderQuantity}).`, 'danger'); return; }
       if (file) {
         const uploaded = await WisetrackAPI.uploadFile(file, 'Inventory', Number($('#invProj').value));
         attachmentPath = uploaded.filePath || uploaded.FilePath;
@@ -8762,6 +8894,7 @@ WTPages.switchProjView = function(view) {
     openDrawingModal, saveDrawing, deleteDrawing, viewDrawingFile, downloadDrawingFile, viewDrawingAttachment, previewDrawingFiles, removeDrawingSelectedFile, removeDrawingCurrentFile,
     openPurchaseModal, savePurchase, openActualModal, saveActual, deleteCost, showActualsForDate, showActualsForCc, saveVarianceExplanation, editVarianceExplanation, saveVarianceExplanationEdit, deleteVarianceExplanation,
     openTaskMaterials, setTaskMaterialField, addTaskMaterial, removeTaskMaterial, saveTaskMaterials,
+    editBoqUsdRate, saveBoqUsdRate, openInventoryRow,
     boqFromMaster, saveBoqFromMaster, boqCustomItems, addBoqCustomRow, removeBoqCustomRow, calcBoqCustomRow, saveBoqCustomItems, filterBoqMasterItems, calcBoqMasterTotal, calcBoqRevisionTotals, toggleBoqMasterLine, downloadBoqAttachment, boqImport, previewBoqImportFile, changeBoqImportMapping, saveBoqImport, downloadBoqImportTemplate, viewBoq, viewBoqVersion, editBoq, saveBoqEdit, editBoqVersionRemarks, saveBoqVersionRemarks, deleteBoqVersion, deleteBoq, createBoqRevision, saveBoqRevisionItem, saveBoqRevisionItems, removeBoqRevisionItem, markBoqRevisionItemRemoved, setBoqBaseline, downloadReport,
     openMilestoneModal, saveMilestone, deleteMilestone, previewMilestoneEvidenceFiles, removeMilestoneEvidenceFile, openMilestoneTemplateModal, saveMilestoneTemplate, saveCurrentMilestonesAsTemplate, importMilestoneTemplateFile, cloneMilestoneTemplate,
     openTaskModal, openTaskImportModal, downloadTaskImportTemplate, saveTaskImport, saveTask, deleteTask, deleteSubTask, openTaskUpdateModal, onUpdateTaskChange, saveTaskUpdate, previewTaskUpdateFiles, removeTaskUpdateFile, downloadTaskEvidence, openTaskHistory, openTaskDetails, loadDailyTaskReport,
