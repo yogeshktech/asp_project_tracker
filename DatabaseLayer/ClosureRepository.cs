@@ -14,6 +14,7 @@ public interface IClosureRepository
     Task<bool> HasUploadedClosureDocumentAsync(long projectId, string filePath);
     Task<ProjectCompletionReport> UpsertCompletionAsync(ProjectCompletionReport report);
     Task SetProjectStatusAsync(long projectId, string status);
+    Task<BoqItem?> FindLatestBoqLineAsync(long projectId, long? itemId, string? description);
 }
 
 public class ClosureRepository : IClosureRepository
@@ -62,6 +63,40 @@ public class ClosureRepository : IClosureRepository
         existing.ClosedAt = report.ClosedAt;
         await _db.SaveChangesAsync();
         return existing;
+    }
+
+    /// <summary>
+    /// Finds the BOQ line (latest version of each BOQ in the project and its sub-projects) that an inventory
+    /// record belongs to, matched by Item Master id or by description / item name — same rule as the Inventory page.
+    /// </summary>
+    public async Task<BoqItem?> FindLatestBoqLineAsync(long projectId, long? itemId, string? description)
+    {
+        var projects = await _db.Projects.AsNoTracking().Select(p => new { p.Id, p.ParentProjectId }).ToListAsync();
+        var scope = new HashSet<long> { projectId };
+        bool grew = true;
+        while (grew)
+        {
+            grew = false;
+            foreach (var p in projects)
+                if (p.ParentProjectId.HasValue && scope.Contains(p.ParentProjectId.Value) && scope.Add(p.Id)) grew = true;
+        }
+
+        var latestVersionIds = await _db.BoqVersions.AsNoTracking()
+            .Where(v => scope.Contains(v.Boq.ProjectId))
+            .GroupBy(v => v.BoqId)
+            .Select(g => g.OrderByDescending(v => v.VersionNo).Select(v => v.Id).First())
+            .ToListAsync();
+        if (latestVersionIds.Count == 0) return null;
+
+        var lines = await _db.BoqItems.AsNoTracking().Include(i => i.Item)
+            .Where(i => latestVersionIds.Contains(i.BoqVersionId))
+            .ToListAsync();
+
+        var key = (description ?? string.Empty).Trim().ToLowerInvariant();
+        static string Norm(string? s) => (s ?? string.Empty).Trim().ToLowerInvariant();
+        return lines.FirstOrDefault(l => itemId.HasValue && l.ItemId == itemId)
+            ?? (key.Length == 0 ? null : lines.FirstOrDefault(l =>
+                Norm(l.Description) == key || Norm(l.ItemName) == key || Norm(l.Item?.Name) == key));
     }
 
     public async Task SetProjectStatusAsync(long projectId, string status)

@@ -217,6 +217,22 @@
     const head = el.querySelector('.head');
     if (head) head.insertAdjacentHTML('afterend', nav);
     else el.insertAdjacentHTML('afterbegin', nav);
+    keepProjectContextTabs(el, page);
+  }
+
+  // Pages re-render themselves (el.innerHTML = ...) after a save/edit, which wipes the tabs.
+  // Watch the page root and put the tabs back whenever they go missing, so no refresh is needed.
+  let projectTabsObserver = null;
+  function keepProjectContextTabs(el, page) {
+    if (projectTabsObserver) return;
+    projectTabsObserver = new MutationObserver(() => {
+      const nav = el.querySelector('.project-context-tabs');
+      const head = el.querySelector('.head');
+      // Missing, or left above a page header that was rendered after it: render again in the right place.
+      if (nav && !(head && nav.previousElementSibling !== head && head.parentElement === nav.parentElement)) return;
+      renderProjectContextTabs(page, localStorage.getItem('WISETRACK_SELECTED_PROJECT'));
+    });
+    projectTabsObserver.observe(el, { childList: true });
   }
 
   /** Parent + descendant ids — used for BOQ / inventory roll-up only. Tasks use the selected project alone. */
@@ -3787,7 +3803,14 @@ WTPages.switchProjView = function(view) {
     });
     const lineOptions = boqLines.map(i => {
       const itemName = i.itemName || i.ItemName || i.item?.name || i.Item?.name || i.description || i.Description || i.itemCode || i.ItemCode || 'BOQ line';
-      const price = i.unitPrice ?? i.UnitPrice ?? i.unitRate ?? i.UnitRate ?? i.rate ?? i.Rate ?? i.price ?? i.Price;
+      // Amount = BOQ "All Total" (line amount + additional consumption amount), same as the BOQ table.
+      const unitPrice = Number(i.unitPrice ?? i.UnitPrice ?? 0);
+      const quantity = Number(i.quantity ?? i.Quantity ?? 0);
+      const regularAmount = Number(i.amount ?? i.Amount ?? 0) || unitPrice * quantity;
+      const additionalQty = Number(i.additionalConsumption ?? i.AdditionalConsumption ?? 0);
+      const additionalPrice = Number(i.additionalConsumptionUnitPrice ?? i.AdditionalConsumptionUnitPrice ?? 0);
+      const additionalAmount = Number(i.additionalConsumptionAmount ?? i.AdditionalConsumptionAmount ?? 0) || additionalQty * additionalPrice;
+      const price = Number(i.allTotal ?? i.AllTotal ?? 0) || regularAmount + additionalAmount;
       const label = itemName;
       return `<option value="${i.id || i.Id}" data-price="${Number(price) || 0}" data-cc="${i.costCenterId || i.CostCenterId || ''}">${esc(label)}</option>`;
     }).join('');

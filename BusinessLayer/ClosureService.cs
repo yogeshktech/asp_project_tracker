@@ -32,18 +32,19 @@ public class ClosureService : IClosureService
             throw new UnauthorizedAccessException("No permission.");
         if (string.IsNullOrWhiteSpace(request.Description))
             throw new InvalidOperationException("Inventory description is required. Enter 'No leftover inventory' with quantity 0 when applicable.");
-        if (request.OrderQuantity < 0)
-            throw new InvalidOperationException("Order quantity cannot be negative.");
-        if (request.TotalAmount < 0)
-            throw new InvalidOperationException("Total amount cannot be negative.");
+        // Item, Ordered QTY and Total Amount are read-only on screen: take them from the BOQ, never from the request.
+        var line = await _repository.FindLatestBoqLineAsync(request.ProjectId, request.ItemId, request.Description)
+            ?? throw new InvalidOperationException("Select an item from this project's BOQ.");
+        var orderQuantity = line.Quantity;
+        ValidateRemaining(request.Quantity, orderQuantity);
         var inv = await _repository.AddInventoryAsync(new Inventory
         {
             ProjectId = request.ProjectId,
-            ItemId = request.ItemId,
-            Description = request.Description,
+            ItemId = line.ItemId,
+            Description = request.Description.Trim(),
             Quantity = request.Quantity,
-            OrderQuantity = request.OrderQuantity,
-            TotalAmount = request.TotalAmount,
+            OrderQuantity = orderQuantity,
+            TotalAmount = line.Amount,
             UnitId = request.UnitId,
             Remarks = request.Remarks,
             AttachmentPath = request.AttachmentPath,
@@ -59,20 +60,33 @@ public class ClosureService : IClosureService
         var inventory = await _repository.GetInventoryItemAsync(id);
         if (inventory == null) return null;
         await _permissions.EnsureModuleAsync(userId, inventory.ProjectId, "Inventory", "update");
-        if (string.IsNullOrWhiteSpace(request.Description)) throw new InvalidOperationException("Inventory description is required.");
-        if (request.OrderQuantity < 0) throw new InvalidOperationException("Order quantity cannot be negative.");
-        if (request.TotalAmount < 0) throw new InvalidOperationException("Total amount cannot be negative.");
-        inventory.ItemId = request.ItemId;
-        inventory.Description = request.Description;
+        // Item, Ordered QTY and Total Amount are read-only: keep the stored values and ignore what the request sends.
+        // Older records saved without them are filled from the BOQ once.
+        if (inventory.OrderQuantity == null || inventory.TotalAmount == null)
+        {
+            var line = await _repository.FindLatestBoqLineAsync(inventory.ProjectId, inventory.ItemId, inventory.Description);
+            if (line != null)
+            {
+                inventory.OrderQuantity ??= line.Quantity;
+                inventory.TotalAmount ??= line.Amount;
+            }
+        }
+        ValidateRemaining(request.Quantity, inventory.OrderQuantity);
         inventory.Quantity = request.Quantity;
-        inventory.OrderQuantity = request.OrderQuantity;
-        inventory.TotalAmount = request.TotalAmount;
         inventory.Remarks = request.Remarks;
         inventory.AttachmentPath = request.AttachmentPath;
         inventory.AttachmentName = request.AttachmentName;
         await _repository.UpdateInventoryAsync(inventory);
         await _audit.LogAsync(userId, "Update", "Inventory", inventory.Id);
         return inventory;
+    }
+
+    // Remaining = Ordered - Used, so it must stay between 0 and the ordered quantity.
+    private static void ValidateRemaining(decimal remaining, decimal? orderQuantity)
+    {
+        if (remaining < 0) throw new InvalidOperationException("Used quantity cannot be more than the ordered quantity.");
+        if (orderQuantity.HasValue && remaining > orderQuantity.Value)
+            throw new InvalidOperationException("Used quantity cannot be negative.");
     }
 
     public async Task<List<Inventory>> GetInventoryAsync(long projectId, long userId)

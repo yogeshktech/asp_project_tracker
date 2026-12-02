@@ -3648,3 +3648,10 @@ button.btn[disabled] {
 .milestone-task-list { margin: 0; padding-left: 16px; font-size: 12px; }
 .milestone-task-list li { margin: 2px 0; }
 .milestone-task-list small { color: var(--text-muted); }
+
+/* Read-only form fields (values come from the server and cannot be edited). */
+.field input[readonly]:not([type="file"]) {
+  background: var(--border-light);
+  cursor: not-allowed;
+}
+[data-theme="dark"] .field input[readonly]:not([type="file"]) { background: #151d2e; }
