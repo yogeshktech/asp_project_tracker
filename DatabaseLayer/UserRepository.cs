@@ -20,6 +20,7 @@ public interface IUserRepository
     Task ReplaceResortAccessAsync(long userId, IEnumerable<long> resortIds);
     Task AssignToProjectAsync(long userId, long projectId, string? teamRole);
     Task RemoveFromProjectsExceptAsync(long userId, IEnumerable<long> keepProjectIds);
+    Task<bool> DeleteAsync(long userId);
 }
 
 public class UserRepository : IUserRepository
@@ -57,6 +58,33 @@ public class UserRepository : IUserRepository
                 _db.UserRoles.Add(new UserRole { UserId = user.Id, RoleId = roleId });
         }
         await _db.SaveChangesAsync();
+    }
+
+    // Removes the user with their access links (roles, permissions, resorts, project membership).
+    // Throws InvalidOperationException if other records (tasks, costs, audit, ...) still reference the user.
+    public async Task<bool> DeleteAsync(long userId)
+    {
+        var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == userId);
+        if (user == null) return false;
+        await using var tx = await _db.Database.BeginTransactionAsync();
+        try
+        {
+            _db.UserRoles.RemoveRange(_db.UserRoles.Where(x => x.UserId == userId));
+            _db.ProjectPermissions.RemoveRange(_db.ProjectPermissions.Where(x => x.UserId == userId));
+            _db.UserResorts.RemoveRange(_db.UserResorts.Where(x => x.UserId == userId));
+            _db.ProjectUsers.RemoveRange(_db.ProjectUsers.Where(x => x.UserId == userId));
+            _db.Users.Remove(user);
+            await _db.SaveChangesAsync();
+            await tx.CommitAsync();
+            return true;
+        }
+        catch (DbUpdateException)
+        {
+            await tx.RollbackAsync();
+            _db.ChangeTracker.Clear();
+            throw new InvalidOperationException(
+                "This user is linked to existing records (tasks, costs, reports, audit history, ...) and cannot be deleted. Mark the user Inactive instead.");
+        }
     }
 
     public Task<List<Role>> GetRolesAsync() => _db.Roles.AsNoTracking().ToListAsync();

@@ -15,6 +15,7 @@ public interface IUserService
     Task<bool> ResetUserPasswordAsync(long id, AdminResetPasswordRequest request, long actorId);
     Task<UserResponseDto> CreateAsync(CreateUserRequest request, long actorId);
     Task<UserResponseDto?> UpdateAsync(long id, UpdateUserRequest request, long actorId);
+    Task<bool> DeleteAsync(long id, long actorId);
     Task<List<Role>> GetRolesAsync();
     Task SetProjectPermissionAsync(UserProjectPermissionDto dto, long? actorId);
     Task ReplaceAccessAsync(long userId, ReplaceUserAccessRequest request, long actorId);
@@ -136,6 +137,16 @@ public class UserService : IUserService
         await _repository.UpdateAsync(user, roleIds);
         await _audit.LogAsync(actorId, "Update", "User", id);
         return Map(await _repository.GetByIdAsync(id) ?? user);
+    }
+
+    public async Task<bool> DeleteAsync(long id, long actorId)
+    {
+        await EnsureAdminActorAsync(actorId);
+        if (id == actorId)
+            throw new InvalidOperationException("You cannot delete your own account.");
+        var deleted = await _repository.DeleteAsync(id);
+        if (deleted) await _audit.LogAsync(actorId, "Delete", "User", id);
+        return deleted;
     }
 
     public Task<List<Role>> GetRolesAsync() => _repository.GetRolesAsync();

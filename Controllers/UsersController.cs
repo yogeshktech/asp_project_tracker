@@ -97,6 +97,18 @@ public class UsersController : ControllerBase
         return updated == null ? NotFound() : Ok(updated);
     }
 
+    [HttpDelete("{id:long}")]
+    public async Task<IActionResult> Delete(long id)
+    {
+        try
+        {
+            return await _userService.DeleteAsync(id, UserId)
+                ? Ok(new { message = "User deleted." }) : NotFound();
+        }
+        catch (UnauthorizedAccessException) { return Forbid(); }
+        catch (InvalidOperationException ex) { return Conflict(new { message = ex.Message }); }
+    }
+
     [HttpGet("roles")]
     public async Task<IActionResult> Roles() => await IsAdminAsync() ? Ok(await _userService.GetRolesAsync()) : Forbid();
 

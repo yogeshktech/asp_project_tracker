@@ -588,6 +588,7 @@
     const body = $('#usersBody');
     try {
       const users = await WisetrackAPI.getUsers();
+      window._wtUserNames = Object.fromEntries(users.map(u => [u.id, u.fullName]));
       body.innerHTML = users.length ? users.map(u => {
         const admin = u.isAdmin || (u.roles || []).includes('Admin');
         return `
@@ -598,11 +599,22 @@
           <td>${admin ? '<span class="badge blue">Admin</span>' : '<span class="badge gray">User</span>'}</td>
           <td>${u.isInternal ? 'Yes' : 'No'}</td>
           <td><span class="badge ${u.isActive ? 'green' : 'red'}">${u.isActive ? 'Active' : 'Inactive'}</span></td>
-          <td><button class="btn sm" title="Permissions" onclick="WTPages.openUserModal(${u.id})"><i class="fa-solid fa-key"></i></button>
-            <button class="btn sm" title="Reset password" onclick="WTPages.resetUserPassword(${u.id})"><i class="fa-solid fa-lock"></i> Reset password</button></td>
+          <td><button class="btn sm" title="Edit user & permissions" onclick="WTPages.openUserModal(${u.id})"><i class="fa-solid fa-pen-to-square"></i> Edit</button>
+            <button class="btn sm" title="Reset password" onclick="WTPages.resetUserPassword(${u.id})"><i class="fa-solid fa-lock"></i> Reset password</button>
+            <button class="btn sm danger" title="Delete user" onclick="WTPages.deleteUser(${u.id})"><i class="fa-solid fa-trash"></i> Delete</button></td>
         </tr>`;
       }).join('') : emptyRow(7, 'No users');
     } catch (e) { body.innerHTML = errRow(7, e); }
+  }
+
+  async function deleteUser(userId) {
+    const name = (window._wtUserNames || {})[userId];
+    if (!confirm(`Delete user "${name || '#' + userId}"? This cannot be undone.`)) return;
+    try {
+      await WisetrackAPI.deleteUser(userId);
+      showToast('User deleted.');
+      await refreshUsers();
+    } catch (e) { showToast(e.message || 'Could not delete user.', 'danger'); }
   }
 
   async function resetUserPassword(userId) {
@@ -8921,7 +8933,7 @@ WTPages.switchProjView = function(view) {
     saveMyProfile, changeMyPassword, previewProfileImage,
     showRoleTab, openRoleModal, saveRole, deleteRole,
     openPermissionModal, savePermission, deletePermission, saveUserRoles,
-    openUserModal, saveUser, togglePasswordField, resetUserPassword, toggleUserAdmin, switchUserPermTab, addUserPermProject, removeUserPermProject, addUserPermResort, removeUserPermResort, setUserPermResort, onUserPermToggle, onProjectFieldPermToggle, fillPermProjectSelect, searchUserProjects,
+    openUserModal, saveUser, togglePasswordField, deleteUser, resetUserPassword, toggleUserAdmin, switchUserPermTab, addUserPermProject, removeUserPermProject, addUserPermResort, removeUserPermResort, setUserPermResort, onUserPermToggle, onProjectFieldPermToggle, fillPermProjectSelect, searchUserProjects,
     loadPermissionPageMatrix, savePermissionPageMatrix, onPermissionPageToggle,
     openPropertyModal, openEditPropertyModal, saveProperty, updateProperty, deleteProperty, openTypeModal, openEditTypeModal, saveType, updateType, deleteType,
     refreshResorts: refreshResortsTable,
