@@ -922,8 +922,9 @@
       <form onsubmit="WTPages.saveUser(event, ${id || 'null'})">
         <div class="form-grid">
           <div class="field"><label>Full Name *</label><input id="uName" type="text" value="${esc(u.fullName)}" required></div>
-          <div class="field perm-account"><label>Email</label><input id="uEmail" type="email" value="${esc(u.email)}" ${id ? 'readonly' : 'required'}></div>
-          ${id ? '' : `<div class="field"><label>Password *</label><input id="uPass" type="password" value="Welcome@123" required></div>`}
+          <div class="field perm-account"><label>Email *</label><input id="uEmail" type="email" value="${esc(u.email)}" ${id ? 'readonly' : 'required'}></div>
+          ${id ? '' : `<div class="field"><label>Password *</label><div class="auth-password-wrap"><input id="uPass" type="password" value="Welcome@123" minlength="8" autocomplete="new-password" required><button type="button" class="auth-password-toggle" onclick="WTPages.togglePasswordField(this, 'uPass')" aria-label="Show password" aria-pressed="false" title="Show password"><i class="fa-regular fa-eye" aria-hidden="true"></i></button></div></div>
+          <div class="field"><label>Confirm Password *</label><div class="auth-password-wrap"><input id="uPassConfirm" type="password" minlength="8" autocomplete="new-password" required><button type="button" class="auth-password-toggle" onclick="WTPages.togglePasswordField(this, 'uPassConfirm')" aria-label="Show password" aria-pressed="false" title="Show password"><i class="fa-regular fa-eye" aria-hidden="true"></i></button></div></div>`}
           <div class="field"><label>Phone</label><input id="uPhone" type="text" value="${esc(u.phone || '')}"></div>
           <div class="field"><label>Internal</label><select id="uInternal"><option value="true" ${u.isInternal ? 'selected' : ''}>Yes</option><option value="false" ${!u.isInternal ? 'selected' : ''}>No</option></select></div>
           ${id ? `<div class="field"><label>Active</label><select id="uActive"><option value="true" ${u.isActive ? 'selected' : ''}>Active</option><option value="false" ${!u.isActive ? 'selected' : ''}>Inactive</option></select></div>` : ''}
@@ -955,11 +956,27 @@
     refreshPermPanel();
   }
 
+  function togglePasswordField(button, inputId) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+    const visible = input.type === 'password';
+    input.type = visible ? 'text' : 'password';
+    button.setAttribute('aria-label', visible ? 'Hide password' : 'Show password');
+    button.setAttribute('aria-pressed', String(visible));
+    button.title = visible ? 'Hide password' : 'Show password';
+    button.innerHTML = `<i class="fa-regular fa-eye${visible ? '-slash' : ''}" aria-hidden="true"></i>`;
+  }
+
   async function saveUser(e, id) {
     e.preventDefault();
     const isAdmin = !!(document.getElementById('uAdmin')?.checked);
     const permissions = isAdmin ? [] : collectUserPermissions();
     const resortIds = isAdmin ? [] : (getPermState().assignedResorts || []);
+    if (!id) {
+      if (!$('#uEmail').value.trim()) { showToast('Email is required.', 'danger'); return; }
+      if ($('#uPass').value.length < 8) { showToast('Password must be at least 8 characters long.', 'danger'); return; }
+      if ($('#uPass').value !== $('#uPassConfirm').value) { showToast('Passwords do not match.', 'danger'); return; }
+    }
     try {
       let userId = id;
       if (id) {
@@ -8904,7 +8921,7 @@ WTPages.switchProjView = function(view) {
     saveMyProfile, changeMyPassword, previewProfileImage,
     showRoleTab, openRoleModal, saveRole, deleteRole,
     openPermissionModal, savePermission, deletePermission, saveUserRoles,
-    openUserModal, saveUser, resetUserPassword, toggleUserAdmin, switchUserPermTab, addUserPermProject, removeUserPermProject, addUserPermResort, removeUserPermResort, setUserPermResort, onUserPermToggle, onProjectFieldPermToggle, fillPermProjectSelect, searchUserProjects,
+    openUserModal, saveUser, togglePasswordField, resetUserPassword, toggleUserAdmin, switchUserPermTab, addUserPermProject, removeUserPermProject, addUserPermResort, removeUserPermResort, setUserPermResort, onUserPermToggle, onProjectFieldPermToggle, fillPermProjectSelect, searchUserProjects,
     loadPermissionPageMatrix, savePermissionPageMatrix, onPermissionPageToggle,
     openPropertyModal, openEditPropertyModal, saveProperty, updateProperty, deleteProperty, openTypeModal, openEditTypeModal, saveType, updateType, deleteType,
     refreshResorts: refreshResortsTable,
