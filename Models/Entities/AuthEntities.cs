@@ -14,6 +14,9 @@ public class User
     public bool IsActive { get; set; } = true;
     public bool IsInternal { get; set; } = true;
     public DateTime? LastLoginAt { get; set; }
+    public string? PasswordResetCodeHash { get; set; }
+    public DateTime? PasswordResetExpiresAt { get; set; }
+    public int PasswordResetAttempts { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime? UpdatedAt { get; set; }
 

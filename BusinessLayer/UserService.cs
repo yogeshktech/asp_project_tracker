@@ -118,7 +118,7 @@ public class UserService : IUserService
         var body = $"Welcome to Wisetrack, {user.FullName}!\n\n"
             + "Your user account has been created.\n\n"
             + $"Name: {user.FullName}\nEmail: {user.Email}\nPhone: {phone}\n\n"
-            + "Use your email address to sign in. If you forget your password, please contact your system administrator for help resetting it.";
+            + "Use your email address to sign in. If you forget your password, use the \"Forgot password?\" link on the sign-in page to reset it.";
         await _email.SendAsync(new[] { user.Email }, "Welcome to Wisetrack", body);
         return Map(await _repository.GetByIdAsync(user.Id) ?? user);
     }

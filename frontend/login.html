@@ -36,14 +36,55 @@
       </div>
     </div>
 
-    <form onsubmit="handleLogin(event)">
+    <div id="forgotPanel" style="display:none;">
+      <div style="font-size:16px; font-weight:800; color:#0f172a; margin-bottom:4px;">Reset your password</div>
+      <p id="forgotHint" style="font-size:12.5px; color:var(--text-muted); margin:0 0 16px;">Enter your registered email. We will send a 6-digit code to it.</p>
+
+      <form id="forgotStep1" onsubmit="requestResetCode(event)">
+        <div class="field" style="margin-bottom:16px;">
+          <label><i class="fa-solid fa-envelope" style="font-size:11px; color:var(--primary); margin-right:4px;"></i> Corporate Email</label>
+          <input type="email" id="forgotEmail" required placeholder="name@workwise.in" autocomplete="email">
+        </div>
+        <button type="submit" class="btn primary lg" id="forgotSendBtn" style="width:100%; font-size:14px;">Send Reset Code</button>
+      </form>
+
+      <form id="forgotStep2" onsubmit="submitNewPassword(event)" style="display:none;">
+        <div class="field" style="margin-bottom:14px;">
+          <label><i class="fa-solid fa-key" style="font-size:11px; color:var(--primary); margin-right:4px;"></i> Reset Code</label>
+          <input type="text" id="resetCode" required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="6-digit code" autocomplete="one-time-code">
+        </div>
+        <div class="field" style="margin-bottom:14px;">
+          <label><i class="fa-solid fa-lock" style="font-size:11px; color:var(--primary); margin-right:4px;"></i> New Password</label>
+          <input type="password" id="resetPass" required minlength="8" placeholder="At least 8 characters" autocomplete="new-password">
+        </div>
+        <div class="field" style="margin-bottom:16px;">
+          <label><i class="fa-solid fa-lock" style="font-size:11px; color:var(--primary); margin-right:4px;"></i> Confirm New Password</label>
+          <input type="password" id="resetPass2" required minlength="8" placeholder="Type the new password again" autocomplete="new-password">
+        </div>
+        <button type="submit" class="btn primary lg" id="resetBtn" style="width:100%; font-size:14px;">Set New Password</button>
+        <div style="text-align:center; margin-top:10px;">
+          <a href="#" onclick="requestResetCode(event)" style="font-size:12px; color:var(--primary); text-decoration:none;">Resend code</a>
+        </div>
+      </form>
+
+      <div id="forgotMsg" style="display:none; margin-top:14px; padding:12px; border-radius:var(--radius-sm); font-size:12.5px; line-height:1.5;"></div>
+
+      <div style="text-align:center; margin-top:16px;">
+        <a href="#" onclick="hideForgot(event)" style="font-size:12.5px; font-weight:600; color:var(--primary); text-decoration:none;"><i class="fa-solid fa-arrow-left"></i> Back to sign in</a>
+      </div>
+    </div>
+
+    <form id="loginForm" onsubmit="handleLogin(event)">
       <div class="field" style="margin-bottom:14px;">
         <label><i class="fa-solid fa-envelope" style="font-size:11px; color:var(--primary); margin-right:4px;"></i> Corporate Email</label>
         <input type="email" id="loginEmail" value="it@workwise.in" required placeholder="name@workwise.in">
       </div>
 
       <div class="field" style="margin-bottom:16px;">
-        <label><i class="fa-solid fa-lock" style="font-size:11px; color:var(--primary); margin-right:4px;"></i> Password</label>
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <label><i class="fa-solid fa-lock" style="font-size:11px; color:var(--primary); margin-right:4px;"></i> Password</label>
+          <a href="#" onclick="showForgot(event)" style="font-size:12px; font-weight:600; color:var(--primary); text-decoration:none;">Forgot password?</a>
+        </div>
         <div class="auth-password-wrap">
           <input type="password" id="loginPass" value="July@1234" required placeholder="••••••••" autocomplete="current-password">
           <button type="button" class="auth-password-toggle" onclick="togglePasswordVisibility()" aria-label="Show password" aria-pressed="false" title="Show password"><i class="fa-regular fa-eye" aria-hidden="true"></i></button>
@@ -105,6 +146,90 @@ function showToast(message, type = 'success') {
   toast.appendChild(content);
   toast.className = `wt-toast show ${type}`;
   setTimeout(() => toast.classList.remove('show'), 2800);
+}
+
+function showForgotMsg(text, kind) {
+  const box = document.getElementById('forgotMsg');
+  const ok = kind === 'success';
+  box.style.display = 'block';
+  box.style.background = ok ? '#f0fdf4' : '#fef2f2';
+  box.style.border = `1px solid ${ok ? '#bbf7d0' : '#fecaca'}`;
+  box.style.color = ok ? '#166534' : '#991b1b';
+  box.textContent = text;
+}
+
+function showForgot(e) {
+  e.preventDefault();
+  document.getElementById('loginForm').style.display = 'none';
+  document.getElementById('forgotPanel').style.display = 'block';
+  document.getElementById('forgotStep1').style.display = 'block';
+  document.getElementById('forgotStep2').style.display = 'none';
+  document.getElementById('forgotMsg').style.display = 'none';
+  document.getElementById('forgotHint').textContent = 'Enter your registered email. We will send a 6-digit code to it.';
+  document.getElementById('forgotEmail').value = document.getElementById('loginEmail').value.trim();
+}
+
+function hideForgot(e) {
+  if (e) e.preventDefault();
+  document.getElementById('forgotPanel').style.display = 'none';
+  document.getElementById('loginForm').style.display = 'block';
+}
+
+async function postAuth(path, body) {
+  const res = await fetch(`${API_BASE}/auth/${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.message || 'Something went wrong. Please try again.');
+  return data;
+}
+
+async function requestResetCode(e) {
+  e.preventDefault();
+  const email = document.getElementById('forgotEmail').value.trim();
+  if (!email) { showForgotMsg('Please enter your email address.', 'error'); return; }
+  const btn = document.getElementById('forgotSendBtn');
+  btn.disabled = true;
+  try {
+    const data = await postAuth('forgot-password', { email });
+    document.getElementById('forgotStep1').style.display = 'none';
+    document.getElementById('forgotStep2').style.display = 'block';
+    document.getElementById('forgotHint').textContent = `Enter the code sent to ${email} and choose a new password. The code is valid for 15 minutes.`;
+    showForgotMsg(data.message, 'success');
+    document.getElementById('resetCode').focus();
+  } catch (err) {
+    showForgotMsg(err.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function submitNewPassword(e) {
+  e.preventDefault();
+  const email = document.getElementById('forgotEmail').value.trim();
+  const code = document.getElementById('resetCode').value.trim();
+  const newPassword = document.getElementById('resetPass').value;
+  if (newPassword !== document.getElementById('resetPass2').value) {
+    showForgotMsg('The two passwords do not match.', 'error');
+    return;
+  }
+  const btn = document.getElementById('resetBtn');
+  btn.disabled = true;
+  try {
+    const data = await postAuth('reset-password', { email, code, newPassword });
+    document.getElementById('loginEmail').value = email;
+    document.getElementById('loginPass').value = '';
+    ['resetCode', 'resetPass', 'resetPass2'].forEach(id => { document.getElementById(id).value = ''; });
+    hideForgot();
+    showToast(data.message, 'success');
+    document.getElementById('loginPass').focus();
+  } catch (err) {
+    showForgotMsg(err.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 async function handleLogin(e) {

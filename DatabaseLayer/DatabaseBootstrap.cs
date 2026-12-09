@@ -5,6 +5,13 @@ namespace project_tracker_madhu.DatabaseLayer;
 
 public static class DatabaseBootstrap
 {
+    public static async Task EnsurePasswordResetSchemaAsync(AppDbContext db)
+    {
+        await db.Database.ExecuteSqlRawAsync("""ALTER TABLE users ADD COLUMN IF NOT EXISTS password_reset_code_hash TEXT NULL""");
+        await db.Database.ExecuteSqlRawAsync("""ALTER TABLE users ADD COLUMN IF NOT EXISTS password_reset_expires_at TIMESTAMP WITH TIME ZONE NULL""");
+        await db.Database.ExecuteSqlRawAsync("""ALTER TABLE users ADD COLUMN IF NOT EXISTS password_reset_attempts INTEGER NOT NULL DEFAULT 0""");
+    }
+
     public static async Task EnsureDrawingUploadSchemaAsync(AppDbContext db)
     {
         await db.Database.ExecuteSqlRawAsync(

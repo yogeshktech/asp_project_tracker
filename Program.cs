@@ -101,6 +101,7 @@ using (var scope = app.Services.CreateScope())
         await DatabaseBootstrap.EnsureTaskMaterialsSchemaAsync(db);
         await DatabaseBootstrap.EnsureBoqCurrencySchemaAsync(db);
         await DatabaseBootstrap.EnsureUserResortAccessSchemaAsync(db);
+        await DatabaseBootstrap.EnsurePasswordResetSchemaAsync(db);
     }
     catch (Exception ex)
     {
