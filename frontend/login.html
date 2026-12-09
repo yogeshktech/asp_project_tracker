@@ -125,7 +125,9 @@ async function handleLogin(e) {
   } catch (err) {
     errBox.style.display = 'block';
     const errorMessage = String(err?.message || '').toLowerCase();
-    if (errorMessage.includes('invalid email or password')) {
+    if (errorMessage.includes('inactive') || errorMessage.includes('suspended')) {
+      errBox.textContent = 'Your account is inactive or suspended. Please contact your IT Manager.';
+    } else if (errorMessage.includes('invalid email or password')) {
       errBox.textContent = 'Incorrect email or password. Please check your details and try again.';
     } else if (errorMessage.includes('timed out') || errorMessage.includes('failed to fetch') || err?.name === 'TypeError') {
       errBox.textContent = 'Cannot connect to the login service. Please try again shortly.';

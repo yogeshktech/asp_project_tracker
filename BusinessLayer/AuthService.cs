@@ -12,6 +12,12 @@ public interface IAuthService
     Task LogoutAsync();
 }
 
+public class AccountInactiveException : Exception
+{
+    public AccountInactiveException()
+        : base("Your account is inactive or suspended. Please contact your IT Manager.") { }
+}
+
 public class AuthService : IAuthService
 {
     private readonly IAuthRepository _repository;
@@ -30,8 +36,10 @@ public class AuthService : IAuthService
     public async Task<LoginResponseDto?> LoginAsync(LoginRequestDto request)
     {
         var user = await _repository.GetByEmailAsync(request.Email);
-        if (user == null || !user.IsActive || !PasswordUtility.Verify(request.Password, user.PasswordHash))
+        if (user == null || !PasswordUtility.Verify(request.Password, user.PasswordHash))
             return null;
+        if (!user.IsActive)
+            throw new AccountInactiveException();
 
         user.LastLoginAt = DateTime.UtcNow;
         await _repository.UpdateAsync(user);

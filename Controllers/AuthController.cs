@@ -17,7 +17,15 @@ public class AuthController : ControllerBase
     [AllowAnonymous]
     public async Task<IActionResult> Login([FromBody] LoginRequestDto request)
     {
-        var result = await _authService.LoginAsync(request);
+        project_tracker_madhu.Models.Responses.LoginResponseDto? result;
+        try
+        {
+            result = await _authService.LoginAsync(request);
+        }
+        catch (AccountInactiveException ex)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { message = ex.Message, code = "ACCOUNT_INACTIVE" });
+        }
         if (result == null)
             return Unauthorized(new { message = "Invalid email or password." });
         return Ok(result);
