@@ -81,10 +81,7 @@
       </div>
 
       <div class="field" style="margin-bottom:16px;">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <label><i class="fa-solid fa-lock" style="font-size:11px; color:var(--primary); margin-right:4px;"></i> Password</label>
-          <a href="#" onclick="showForgot(event)" style="font-size:12px; font-weight:600; color:var(--primary); text-decoration:none;">Forgot password?</a>
-        </div>
+        <label><i class="fa-solid fa-lock" style="font-size:11px; color:var(--primary); margin-right:4px;"></i> Password</label>
         <div class="auth-password-wrap">
           <input type="password" id="loginPass" value="July@1234" required placeholder="••••••••" autocomplete="current-password">
           <button type="button" class="auth-password-toggle" onclick="togglePasswordVisibility()" aria-label="Show password" aria-pressed="false" title="Show password"><i class="fa-regular fa-eye" aria-hidden="true"></i></button>
@@ -96,6 +93,9 @@
       <button type="submit" class="btn primary lg" id="loginBtn" style="width:100%; font-size:14px;">
         <span>Sign In to Workspace</span> <i class="fa-solid fa-arrow-right"></i>
       </button>
+      <div style="text-align:center; margin-top:14px;">
+        <a href="#" onclick="showForgot(event)" style="font-size:12.5px; font-weight:600; color:var(--primary); text-decoration:none;">Forgot password?</a>
+      </div>
     </form>
 
     <div style="margin-top:20px; text-align:center; font-size:11.5px; color:var(--text-muted); border-top:1px solid var(--border-light); padding-top:14px;">
