@@ -1002,7 +1002,8 @@ public static class DbSeeder
         user.Email = email;
         user.FullName = fullName;
         user.PasswordHash = PasswordUtility.Hash(DemoPassword);
-        user.IsActive = true;
+        // Do not force IsActive here: an admin may have deactivated this account,
+        // and that choice must survive app restarts. New users are created active above.
         user.IsInternal = isInternal;
         user.Phone = phone;
         var rolesToRemove = await db.UserRoles.Where(ur => ur.UserId == user.Id && ur.RoleId != roleId).ToListAsync();
