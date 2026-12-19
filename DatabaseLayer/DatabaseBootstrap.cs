@@ -144,6 +144,10 @@ public static class DatabaseBootstrap
         await db.Database.ExecuteSqlRawAsync("""ALTER TABLE sub_tasks ADD COLUMN IF NOT EXISTS completion_evidence TEXT NULL""");
         await db.Database.ExecuteSqlRawAsync("""ALTER TABLE sub_tasks ADD COLUMN IF NOT EXISTS start_date DATE NULL""");
         await db.Database.ExecuteSqlRawAsync("""ALTER TABLE milestones ADD COLUMN IF NOT EXISTS completion_evidence TEXT NULL""");
+        await db.Database.ExecuteSqlRawAsync("""ALTER TABLE tasks ADD COLUMN IF NOT EXISTS planned_start_date DATE NULL""");
+        await db.Database.ExecuteSqlRawAsync("""ALTER TABLE tasks ADD COLUMN IF NOT EXISTS planned_end_date DATE NULL""");
+        await db.Database.ExecuteSqlRawAsync("""ALTER TABLE sub_tasks ADD COLUMN IF NOT EXISTS planned_start_date DATE NULL""");
+        await db.Database.ExecuteSqlRawAsync("""ALTER TABLE sub_tasks ADD COLUMN IF NOT EXISTS planned_end_date DATE NULL""");
         await db.Database.ExecuteSqlRawAsync("""DELETE FROM milestones WHERE description LIKE 'Backward-scheduled from project completion (% (PM-17)'""");
     }
 

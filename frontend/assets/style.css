@@ -2436,12 +2436,14 @@ button.btn[disabled] {
 .planning-table th:nth-child(6) { width: 80px; }
 .planning-table th:nth-child(7) { width: 100px; }
 .planning-table th:nth-child(8),
-.planning-table th:nth-child(9) { width: 86px; }
-.planning-table th:nth-child(10) { width: 95px; }
-.planning-table th:nth-child(11) { width: 145px; }
-.planning-table th:nth-child(12) { width: 50px; }
-.planning-table th:nth-child(13) { width: 120px; }
-.planning-table th:nth-child(14) { width: 95px; }
+.planning-table th:nth-child(9),
+.planning-table th:nth-child(10),
+.planning-table th:nth-child(11) { width: 86px; }
+.planning-table th:nth-child(12) { width: 95px; }
+.planning-table th:nth-child(13) { width: 145px; }
+.planning-table th:nth-child(14) { width: 50px; }
+.planning-table th:nth-child(15) { width: 120px; }
+.planning-table th:nth-child(16) { width: 95px; }
 
 .planning-table td {
   padding: 7px 8px;

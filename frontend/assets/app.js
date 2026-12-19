@@ -1235,6 +1235,14 @@ async function openCreateSubTaskModal(parentTaskId = '', parentSubTaskId = '', e
           <input type="date" id="subTaskDueDate" value="${wtEscHtml(String(editing?.dueDate || editing?.DueDate || defaultDue).slice(0, 10))}">
         </div>
         <div class="field">
+          <label>Planned Start Date</label>
+          <input type="date" id="subTaskPlannedStartDate" value="${wtEscHtml(String(editing?.plannedStartDate || editing?.PlannedStartDate || '').slice(0, 10))}">
+        </div>
+        <div class="field">
+          <label>Planned End Date</label>
+          <input type="date" id="subTaskPlannedEndDate" value="${wtEscHtml(String(editing?.plannedEndDate || editing?.PlannedEndDate || '').slice(0, 10))}">
+        </div>
+        <div class="field">
           <label>Initial Status</label>
           <select id="subTaskInitStatus">
             <option value="NotStarted">⚪ Not Started</option>
@@ -1263,6 +1271,8 @@ async function handleCreateSubTask(e) {
   const title = (document.getElementById('subTaskTitle')?.value || '').trim();
   const assignedTo = Number(document.getElementById('subTaskOwner')?.value) || null;
   const dueDate = document.getElementById('subTaskDueDate')?.value || null;
+  const plannedStartDate = document.getElementById('subTaskPlannedStartDate')?.value || null;
+  const plannedEndDate = document.getElementById('subTaskPlannedEndDate')?.value || null;
   const status = (document.getElementById('subTaskInitStatus')?.value || 'NotStarted').replace(/\s+/g, '');
   const remarks = (document.getElementById('subTaskNotes')?.value || '').trim();
   const editId = Number(document.getElementById('subTaskEditId')?.value) || 0;
@@ -1275,8 +1285,12 @@ async function handleCreateSubTask(e) {
     return;
   }
   try {
-    if (editId) await WisetrackAPI.updateSubTask(editId, { taskId, parentSubTaskId, title, assignedTo, dueDate, status, remarks });
-    else await WisetrackAPI.createSubTask({ taskId, parentSubTaskId, title, assignedTo, dueDate, status, remarks });
+    if (plannedStartDate && plannedEndDate && plannedStartDate > plannedEndDate) {
+      showToast('Planned start date must be on or before the planned end date.', 'danger');
+      return;
+    }
+    if (editId) await WisetrackAPI.updateSubTask(editId, { taskId, parentSubTaskId, title, assignedTo, dueDate, plannedStartDate, plannedEndDate, status, remarks });
+    else await WisetrackAPI.createSubTask({ taskId, parentSubTaskId, title, assignedTo, dueDate, plannedStartDate, plannedEndDate, status, remarks });
     closeModal();
     showToast(editId ? `"${title}" updated` : `"${title}" created`);
     if (window.WTPages && typeof WTPages.refreshPlanning === 'function') {

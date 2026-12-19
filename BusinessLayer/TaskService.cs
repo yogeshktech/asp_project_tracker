@@ -232,6 +232,8 @@ public class TaskService : ITaskService
             AssignedTo = t.AssignedTo,
             StartDate = t.StartDate,
             DueDate = t.DueDate,
+            PlannedStartDate = t.PlannedStartDate,
+            PlannedEndDate = t.PlannedEndDate,
             Status = t.Status,
             CompletionPercent = t.CompletionPercent,
             Remarks = t.Remarks,
@@ -276,7 +278,10 @@ public class TaskService : ITaskService
         ParentSubTaskId = s.ParentSubTaskId,
         Title = s.Title,
         AssignedTo = s.AssignedTo,
+        StartDate = s.StartDate,
         DueDate = s.DueDate,
+        PlannedStartDate = s.PlannedStartDate,
+        PlannedEndDate = s.PlannedEndDate,
         Status = s.Status,
         CompletionPercent = s.CompletionPercent,
         Remarks = s.Remarks,
@@ -301,6 +306,8 @@ public class TaskService : ITaskService
         if (userId.HasValue) await _permissions.EnsureModuleAsync(userId.Value, request.ProjectId, "Tasks", "edit");
         if (request.StartDate.HasValue && request.DueDate.HasValue && request.StartDate.Value > request.DueDate.Value)
             throw new InvalidOperationException("Task start date must be on or before its due date.");
+        if (request.PlannedStartDate.HasValue && request.PlannedEndDate.HasValue && request.PlannedStartDate.Value > request.PlannedEndDate.Value)
+            throw new InvalidOperationException("Planned start date must be on or before the planned end date.");
         await EnsureTaskMilestoneAsync(request.ProjectId, request.MilestoneId);
         if (request.DependsOnTaskId.HasValue || request.DependsOnSubTaskId.HasValue)
         {
@@ -325,6 +332,8 @@ public class TaskService : ITaskService
             AssignedTo = request.AssignedTo ?? userId,
             StartDate = request.StartDate,
             DueDate = request.DueDate,
+            PlannedStartDate = request.PlannedStartDate,
+            PlannedEndDate = request.PlannedEndDate,
             Remarks = request.Remarks,
             Status = NormalizeMilestoneStatus(request.Status),
             CreatedAt = DateTime.UtcNow
@@ -341,6 +350,8 @@ public class TaskService : ITaskService
         if (string.IsNullOrWhiteSpace(request.Title)) throw new InvalidOperationException("Task title is required.");
         if (request.StartDate.HasValue && request.DueDate.HasValue && request.StartDate.Value > request.DueDate.Value)
             throw new InvalidOperationException("Task start date must be on or before its due date.");
+        if (request.PlannedStartDate.HasValue && request.PlannedEndDate.HasValue && request.PlannedStartDate.Value > request.PlannedEndDate.Value)
+            throw new InvalidOperationException("Planned start date must be on or before the planned end date.");
         await EnsureTaskMilestoneAsync(task.ProjectId, request.MilestoneId);
         var isAdmin = await _permissions.IsAdminAsync(userId);
         if (!isAdmin && (request.DependsOnTaskId.HasValue || request.DependsOnSubTaskId.HasValue))
@@ -359,6 +370,8 @@ public class TaskService : ITaskService
         task.MilestoneId = request.MilestoneId;
         task.StartDate = request.StartDate;
         task.DueDate = request.DueDate;
+        task.PlannedStartDate = request.PlannedStartDate;
+        task.PlannedEndDate = request.PlannedEndDate;
         task.Status = NormalizeMilestoneStatus(request.Status);
         if (isAdmin)
         {
@@ -383,6 +396,8 @@ public class TaskService : ITaskService
                 .FirstOrDefault(s => s.Id == request.ParentSubTaskId.Value)
                 ?? throw new InvalidOperationException("Parent sub-task not found under this task.");
         }
+        if (request.PlannedStartDate.HasValue && request.PlannedEndDate.HasValue && request.PlannedStartDate.Value > request.PlannedEndDate.Value)
+            throw new InvalidOperationException("Planned start date must be on or before the planned end date.");
         var status = string.IsNullOrWhiteSpace(request.Status)
             ? "NotStarted"
             : request.Status.Replace(" ", "");
@@ -413,6 +428,8 @@ public class TaskService : ITaskService
             AssignedTo = request.AssignedTo ?? parent.AssignedTo ?? userId,
             StartDate = request.StartDate,
             DueDate = request.DueDate,
+            PlannedStartDate = request.PlannedStartDate,
+            PlannedEndDate = request.PlannedEndDate,
             Remarks = request.Remarks,
             Status = status,
             CreatedAt = DateTime.UtcNow
@@ -447,9 +464,13 @@ public class TaskService : ITaskService
         if (request.TaskId != parent.Id) throw new InvalidOperationException("Sub-task parent cannot be changed.");
         await _permissions.EnsureModuleAsync(userId, parent.ProjectId, "Tasks", "update");
         if (string.IsNullOrWhiteSpace(request.Title)) throw new InvalidOperationException("Task title is required.");
+        if (request.PlannedStartDate.HasValue && request.PlannedEndDate.HasValue && request.PlannedStartDate.Value > request.PlannedEndDate.Value)
+            throw new InvalidOperationException("Planned start date must be on or before the planned end date.");
         sub.Title = request.Title.Trim();
         sub.AssignedTo = request.AssignedTo;
         sub.DueDate = request.DueDate;
+        sub.PlannedStartDate = request.PlannedStartDate;
+        sub.PlannedEndDate = request.PlannedEndDate;
         sub.Status = string.IsNullOrWhiteSpace(request.Status) ? sub.Status : request.Status.Replace(" ", "");
         sub.Remarks = request.Remarks;
         await _repository.UpdateSubTaskAsync(sub);

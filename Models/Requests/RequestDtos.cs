@@ -396,6 +396,8 @@ public class CreateTaskRequest
     public long? AssignedTo { get; set; }
     public DateOnly? StartDate { get; set; }
     public DateOnly? DueDate { get; set; }
+    public DateOnly? PlannedStartDate { get; set; }
+    public DateOnly? PlannedEndDate { get; set; }
     public string? Remarks { get; set; }
 }
 
@@ -411,6 +413,8 @@ public class CreateSubTaskRequest
     public long? AssignedTo { get; set; }
     public DateOnly? StartDate { get; set; }
     public DateOnly? DueDate { get; set; }
+    public DateOnly? PlannedStartDate { get; set; }
+    public DateOnly? PlannedEndDate { get; set; }
     public string? Status { get; set; }
     public string? Remarks { get; set; }
 }

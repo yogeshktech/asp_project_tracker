@@ -5020,7 +5020,7 @@ WTPages.switchProjView = function(view) {
       + tableWrap(kind === 'milestones'
         ? ['ID', 'Milestone & Project', 'Tasks (mapped)', 'Schedule', 'Status', 'Progress', 'Actions']
         : kind === 'planning'
-        ? ['ID', 'Task', 'Milestone', 'Sub-task', 'Nested sub-task', 'Further nested tasks', 'Assigned To', 'Start Date', 'End Date', 'Status', 'Progress', 'Issues', 'Dependency', 'Actions']
+        ? ['ID', 'Task', 'Milestone', 'Sub-task', 'Nested sub-task', 'Further nested tasks', 'Assigned To', 'Start Date', 'End Date', 'Planned Start', 'Planned End', 'Status', 'Progress', 'Issues', 'Dependency', 'Actions']
         : ['ID', 'Task', 'Sub-task', 'Nested sub-task', 'Further nested tasks', 'Status', 'Progress', 'Actions'], 'tasksBody')
       + `<div class="card" id="excBox" style="display:none;margin-top:16px;"><h3 class="card-title">⚠️ Automatic Task Alerts</h3><small class="card-subtitle">Generated for overdue tasks or tasks without a progress update for 7 days. Update or complete the task to clear an alert.</small><div id="excList">Loading...</div></div>`;
 
@@ -5176,9 +5176,13 @@ WTPages.switchProjView = function(view) {
           const assignee = row.assignedTo || row.AssignedTo;
           const start = row.startDate || row.StartDate;
           const end = row.dueDate || row.DueDate;
+          const plannedStart = row.plannedStartDate || row.PlannedStartDate;
+          const plannedEnd = row.plannedEndDate || row.PlannedEndDate;
           return `<td>${esc(userName(assignee))}</td>
             <td>${start ? esc(String(start).slice(0, 10)) : '—'}</td>
             <td>${end ? esc(String(end).slice(0, 10)) : '—'}</td>
+            <td>${plannedStart ? esc(String(plannedStart).slice(0, 10)) : '—'}</td>
+            <td>${plannedEnd ? esc(String(plannedEnd).slice(0, 10)) : '—'}</td>
             `;
         };
         const progressCell = (row, pct, taskId, subTaskId = null) => `
@@ -5778,6 +5782,8 @@ WTPages.switchProjView = function(view) {
             ${milestoneCount ? '' : '<small style="color:var(--text-muted)">This project has no milestones yet. Create them on the Milestones page so tasks can be mapped.</small>'}</div>
           <div class="field"><label>Start Date</label><input id="tStartDate" type="date" value="${esc(editingTask?.startDate || editingTask?.StartDate || '')}"></div>
           <div class="field"><label>Due Date</label><input id="tDueDate" type="date" value="${esc(editingTask?.dueDate || editingTask?.DueDate || '')}"></div>
+          <div class="field"><label>Planned Start Date</label><input id="tPlannedStartDate" type="date" value="${esc(String(editingTask?.plannedStartDate || editingTask?.PlannedStartDate || '').slice(0, 10))}"></div>
+          <div class="field"><label>Planned End Date</label><input id="tPlannedEndDate" type="date" value="${esc(String(editingTask?.plannedEndDate || editingTask?.PlannedEndDate || '').slice(0, 10))}"></div>
           <div class="field"><label>Status</label><select id="tStatus">${['NotStarted','InProgress','Delayed','Completed'].map(s => `<option value="${s}" ${s === taskStatus ? 'selected' : ''}>${s.replace(/([a-z])([A-Z])/g, '$1 $2')}</option>`).join('')}</select></div>
           <div class="field full"><label>Description</label><textarea id="tDesc">${esc(editingTask?.description || editingTask?.Description || '')}</textarea></div>
           <div class="field full"><label>Completion Evidence (document, link, or reference)</label><textarea id="tEvidence" placeholder="Add a file name, URL, sign-off reference, or evidence note">${esc(editingTask?.completionEvidence || editingTask?.CompletionEvidence || '')}</textarea></div>
@@ -5830,6 +5836,8 @@ WTPages.switchProjView = function(view) {
         completionEvidence: $('#tEvidence')?.value.trim() || null,
         startDate: $('#tStartDate').value || null,
         dueDate: $('#tDueDate').value || null,
+        plannedStartDate: $('#tPlannedStartDate')?.value || null,
+        plannedEndDate: $('#tPlannedEndDate')?.value || null,
         assignedTo: Number($('#tOwner')?.value) || Number(localStorage.getItem('WISETRACK_USER_ID')) || null,
         dependsOnTaskId: dep.dependsOnTaskId,
         dependsOnSubTaskId: dep.dependsOnSubTaskId
